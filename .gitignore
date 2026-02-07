@@ -1,0 +1,9 @@
+node_modules
+resources/openclaw
+resources/claude
+resources/.cache
+resources/**/openclaw
+resources/**/claude
+dist
+resources/*.log
+dist-pack

@@ -1,0 +1,18 @@
+appId: ai.macclaw.simpleclaw
+productName: SimpleClaw
+asar: true
+files:
+  - dist/main/**
+  - dist/preload/**
+  - dist/renderer/**
+  - resources/**
+mac:
+  target:
+    - dmg
+    - zip
+  category: public.app-category.productivity
+publish:
+  provider: generic
+  url: https://macclaw.app/simpleclaw/
+directories:
+  output: dist-pack
