@@ -50,6 +50,8 @@ export type TelegramBindResult = {
   status?: string;
   botUsername?: string;
   allowFrom?: string[];
+  gatewayRecycled?: boolean;
+  restartRequired?: boolean;
   error?: string;
 };
 

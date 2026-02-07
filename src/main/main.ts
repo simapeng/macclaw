@@ -326,6 +326,25 @@ async function stopGateway(): Promise<GatewayStatus> {
   return getGatewayStatus();
 }
 
+async function recycleGatewayIfRunning(reason: string): Promise<{ recycled: boolean; error?: string }> {
+  if (!gatewayServer) {
+    return { recycled: false };
+  }
+
+  try {
+    await stopGateway();
+  } catch (err) {
+    return { recycled: false, error: `Failed to stop gateway (${reason}): ${String(err)}` };
+  }
+
+  try {
+    await startGateway();
+    return { recycled: true };
+  } catch (err) {
+    return { recycled: false, error: `Failed to restart gateway (${reason}): ${String(err)}` };
+  }
+}
+
 async function stopGatewayWithTimeout(timeoutMs: number): Promise<void> {
   if (!gatewayServer) return;
   let timeoutHandle: ReturnType<typeof setTimeout> | undefined;
@@ -822,11 +841,38 @@ function normalizeTelegramAllowFromEntry(value: string): string {
   return value.replace(/^(telegram|tg):/i, "").trim();
 }
 
-function parseTelegramAllowFromEntries(entries: string[]): string[] {
-  return entries
+function isTelegramUsername(raw: string): boolean {
+  const username = raw.startsWith("@") ? raw.slice(1) : raw;
+  return /^[A-Za-z][A-Za-z0-9_]{4,31}$/.test(username);
+}
+
+function parseTelegramAllowFromEntries(entries: string[]): { allowFrom: string[]; invalid: string[] } {
+  const flattened = entries
     .flatMap((entry) => entry.split(/[\n,;]+/g))
     .map((entry) => normalizeTelegramAllowFromEntry(entry))
     .filter(Boolean);
+  const allowFrom: string[] = [];
+  const invalid: string[] = [];
+
+  for (const entry of flattened) {
+    if (entry === "*") {
+      allowFrom.push(entry);
+      continue;
+    }
+    if (/^-?\d+$/.test(entry)) {
+      allowFrom.push(entry);
+      continue;
+    }
+    const username = entry.startsWith("@") ? entry : `@${entry}`;
+    if (!isTelegramUsername(username)) {
+      invalid.push(entry);
+      continue;
+    }
+    allowFrom.push(username);
+  }
+
+  const deduped = [...new Map(allowFrom.map((entry) => [entry.toLowerCase(), entry])).values()];
+  return { allowFrom: deduped, invalid };
 }
 
 type TelegramApiResponse<T> = {
@@ -855,41 +901,6 @@ async function callTelegramApi<T>(
   return payload.result as T;
 }
 
-async function resolveTelegramAllowFromIds(
-  botToken: string,
-  rawEntries: string[],
-): Promise<{ ids: string[]; unresolved: string[] }> {
-  const ids: string[] = [];
-  const unresolved: string[] = [];
-  for (const raw of rawEntries) {
-    const normalized = normalizeTelegramAllowFromEntry(raw);
-    if (!normalized) {
-      continue;
-    }
-    if (/^-?\d+$/.test(normalized)) {
-      ids.push(normalized);
-      continue;
-    }
-    const username = normalized.startsWith("@") ? normalized : `@${normalized}`;
-    try {
-      const chat = await callTelegramApi<{ id?: number | string }>(botToken, "getChat", {
-        chat_id: username
-      });
-      if (typeof chat?.id === "number" || typeof chat?.id === "string") {
-        ids.push(String(chat.id));
-      } else {
-        unresolved.push(raw);
-      }
-    } catch {
-      unresolved.push(raw);
-    }
-  }
-  return {
-    ids: [...new Set(ids)],
-    unresolved
-  };
-}
-
 async function bindTelegramLogin(request: TelegramBindRequest): Promise<TelegramBindResult> {
   try {
     await ensureDefaultConfig();
@@ -897,28 +908,21 @@ async function bindTelegramLogin(request: TelegramBindRequest): Promise<Telegram
     if (!botToken) {
       return { ok: false, error: "Telegram bot token is required." };
     }
-    const allowFromEntries = parseTelegramAllowFromEntries(request.allowFrom);
-    if (allowFromEntries.length === 0) {
+    const parsedAllowFrom = parseTelegramAllowFromEntries(request.allowFrom);
+    if (parsedAllowFrom.allowFrom.length === 0) {
       return {
         ok: false,
         error: "At least one Telegram username or user ID is required."
       };
     }
+    if (parsedAllowFrom.invalid.length > 0) {
+      return {
+        ok: false,
+        error: `Invalid allowFrom value(s): ${parsedAllowFrom.invalid.join(", ")}. Use @username or numeric user id.`
+      };
+    }
 
     const bot = await callTelegramApi<{ username?: string }>(botToken, "getMe");
-    const resolved = await resolveTelegramAllowFromIds(botToken, allowFromEntries);
-    if (resolved.unresolved.length > 0) {
-      return {
-        ok: false,
-        error: `Could not resolve: ${resolved.unresolved.join(", ")}`
-      };
-    }
-    if (resolved.ids.length === 0) {
-      return {
-        ok: false,
-        error: "No valid Telegram users were resolved for allowFrom."
-      };
-    }
 
     const config = await readConfig();
     const channels = (config.channels ?? {}) as Record<string, unknown>;
@@ -926,16 +930,28 @@ async function bindTelegramLogin(request: TelegramBindRequest): Promise<Telegram
     telegram.enabled = true;
     telegram.botToken = botToken;
     telegram.dmPolicy = "allowlist";
-    telegram.allowFrom = resolved.ids;
+    telegram.allowFrom = parsedAllowFrom.allowFrom;
     channels.telegram = telegram;
     config.channels = channels;
     await writeConfig(config);
 
+    const gatewayRecycle = await recycleGatewayIfRunning("apply-telegram-config");
+    if (gatewayRecycle.error) {
+      pushLog(`[gateway] ${gatewayRecycle.error}`);
+    }
+    const status = gatewayRecycle.error
+      ? "Telegram login binding saved. Gateway reload failed, please restart gateway manually."
+      : gatewayRecycle.recycled
+        ? "Telegram login binding saved. Gateway reloaded automatically."
+        : "Telegram login binding saved.";
+
     return {
       ok: true,
-      status: "Telegram login binding saved.",
+      status,
       botUsername: typeof bot.username === "string" ? `@${bot.username}` : undefined,
-      allowFrom: resolved.ids
+      allowFrom: parsedAllowFrom.allowFrom,
+      gatewayRecycled: gatewayRecycle.recycled,
+      restartRequired: Boolean(gatewayRecycle.error)
     };
   } catch (err) {
     return { ok: false, error: String(err) };
