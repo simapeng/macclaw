@@ -4,8 +4,11 @@ import type {
   GatewayStatus,
   SessionSummary,
   SimpleClawConfig,
+  TelegramBindRequest,
+  TelegramBindResult,
   WhatsAppLoginResult
 } from "../shared/ipc";
+import { TelegramSetupWizard } from "./components/TelegramSetupWizard";
 
 type AIProvider = "claude" | "chatgpt" | null;
 type Channel = "whatsapp" | "telegram" | null;
@@ -45,14 +48,9 @@ export default function App() {
   const autoStartTriggeredRef = useRef(false);
   const viewsInitializedRef = useRef(false);
   const settingsQrDetectRef = useRef(false);
-  const [telegramToken, setTelegramToken] = useState("");
-  const [telegramAllowFrom, setTelegramAllowFrom] = useState("");
-  const [telegramStatus, setTelegramStatus] = useState<string | null>(null);
-  const [telegramError, setTelegramError] = useState<string | null>(null);
-  const [telegramBusy, setTelegramBusy] = useState(false);
-  const [telegramBotUsername, setTelegramBotUsername] = useState<string | null>(null);
   const [modelsView, setModelsView] = useState<"select" | "login">("select");
   const [channelsView, setChannelsView] = useState<"select" | "login">("select");
+  const [telegramSettingsMode, setTelegramSettingsMode] = useState<"status" | "setup">("setup");
   const [whatsappDebugEnabled, setWhatsAppDebugEnabled] = useState(false);
   const [whatsappDebugLogs, setWhatsAppDebugLogs] = useState<string[]>([]);
 
@@ -170,48 +168,27 @@ export default function App() {
     }
   };
 
-  const parseTelegramAllowFromInput = (value: string): string[] =>
-    value
-      .split(/[\n,;]+/g)
-      .map((entry) => entry.trim())
-      .filter(Boolean);
-
-  const handleTelegramBind = async (onSuccess?: () => void) => {
-    setTelegramStatus(null);
-    setTelegramError(null);
-    setTelegramBusy(true);
-    const result = await window.simpleclaw.telegram.bindLogin({
-      botToken: telegramToken,
-      allowFrom: parseTelegramAllowFromInput(telegramAllowFrom)
-    });
-    setTelegramBusy(false);
-    if (!result.ok) {
-      setTelegramError(result.error ?? "Telegram binding failed.");
-      return;
-    }
-    setTelegramStatus(result.status ?? "Telegram login binding saved.");
-    setTelegramBotUsername(result.botUsername ?? null);
-    if (result.allowFrom?.length) {
-      setTelegramAllowFrom(result.allowFrom.join(", "));
-    }
-    setConfig((prev) => {
-      if (!prev) return prev;
-      return {
-        ...prev,
-        telegram: {
-          ...prev.telegram,
-          configured: true,
-          allowFrom: result.allowFrom ?? prev.telegram.allowFrom,
-          dmPolicy: "allowlist"
-        }
-      };
-    });
-    if (onSuccess) {
-      setTimeout(() => {
-        onSuccess();
-      }, 600);
-    }
-  };
+  const bindTelegramLogin = useCallback(
+    async (request: TelegramBindRequest): Promise<TelegramBindResult> => {
+      const result = await window.simpleclaw.telegram.bindLogin(request);
+      if (!result.ok) return result;
+      setTelegramSettingsMode("status");
+      setConfig((prev) => {
+        if (!prev) return prev;
+        return {
+          ...prev,
+          telegram: {
+            ...prev.telegram,
+            configured: true,
+            allowFrom: result.allowFrom ?? prev.telegram.allowFrom,
+            dmPolicy: "allowlist"
+          }
+        };
+      });
+      return result;
+    },
+    []
+  );
 
   useEffect(() => {
     if (!qrFlowActive) return;
@@ -284,7 +261,6 @@ export default function App() {
       setConfig(cfg);
       setLogs(initialLogs);
       setSessions(recentSessions);
-      setTelegramAllowFrom((cfg.telegram.allowFrom ?? []).join(", "));
       // Detect AI login status from models.primary
       const hasAIConfigured = !!cfg.models.primary;
       const hasWhatsAppConfigured = cfg.whatsapp.configured || !!(cfg.whatsapp.allowFrom?.length);
@@ -462,11 +438,11 @@ export default function App() {
   const handleSelectChannel = (channel: Channel, mode: "wizard" | "settings") => {
     setSelectedChannel(channel);
     if (channel === "telegram") {
-      setTelegramStatus(null);
-      setTelegramError(null);
       if (mode === "wizard") {
+        setTelegramSettingsMode("setup");
         setWizardStep("channel-login");
       } else {
+        setTelegramSettingsMode(config?.telegram.configured ? "status" : "setup");
         setChannelsView("login");
       }
       return;
@@ -623,6 +599,7 @@ export default function App() {
 
   const renderChannelsWizard = (params: {
     view: "select" | "login";
+    flow: "wizard" | "settings";
     onSelectChannel: (channel: Channel) => void;
     onBack?: () => void;
     onQrContinue?: () => void;
@@ -653,43 +630,33 @@ export default function App() {
       ) : (
         <>
           {selectedChannel === "telegram" ? (
-            <>
-              <h2 className="wizard-title">Connect Telegram</h2>
-              <p className="wizard-subtitle">Paste your BotFather token and bind who can DM this bot.</p>
-              <p className="wizard-hint">allowFrom supports Telegram user IDs or @username values.</p>
-
-              <div className="field">
-                <input
-                  value={telegramToken}
-                  onChange={(event) => setTelegramToken(event.target.value)}
-                  placeholder="Telegram bot token (123456:ABC...)"
-                  className="wizard-input"
-                />
+            params.flow === "settings" && config?.telegram.configured && telegramSettingsMode === "status" ? (
+              <div className="login-steps">
+                <h2 className="wizard-title">Telegram Connected</h2>
+                <p className="wizard-subtitle">Your Telegram bot is already configured and active.</p>
+                <div className="running-info compact">
+                  <div className="info-item">
+                    <span className="info-label">DM Policy</span>
+                    <span className="info-value">{config.telegram.dmPolicy ?? "allowlist"}</span>
+                  </div>
+                  <div className="info-item">
+                    <span className="info-label">Allowed users</span>
+                    <span className="info-value">
+                      {config.telegram.allowFrom?.length ? config.telegram.allowFrom.join(", ") : "None"}
+                    </span>
+                  </div>
+                </div>
+                <button className="wizard-button secondary" onClick={() => setTelegramSettingsMode("setup")}>
+                  Reconfigure Telegram
+                </button>
               </div>
-
-              <div className="field">
-                <input
-                  value={telegramAllowFrom}
-                  onChange={(event) => setTelegramAllowFrom(event.target.value)}
-                  placeholder="allowFrom: @username or user id (comma/newline separated)"
-                  className="wizard-input"
-                />
-              </div>
-
-              <button
-                className="wizard-button primary"
-                onClick={() => handleTelegramBind(params.onQrContinue)}
-                disabled={telegramBusy}
-              >
-                {telegramBusy ? "Verifying Telegram..." : "Save Telegram Binding"}
-              </button>
-
-              {telegramBotUsername && (
-                <p className="wizard-hint">Verified bot: {telegramBotUsername}</p>
-              )}
-              {telegramStatus && <p className="success-text">{telegramStatus}</p>}
-              {telegramError && <p className="error-text">Error: {telegramError}</p>}
-            </>
+            ) : (
+              <TelegramSetupWizard
+                initialAllowFrom={(config?.telegram.allowFrom ?? []).join(", ")}
+                onBind={bindTelegramLogin}
+                onConfigured={params.onQrContinue}
+              />
+            )
           ) : (
             <>
               <h2 className="wizard-title">Connect WhatsApp</h2>
@@ -847,6 +814,7 @@ export default function App() {
             <div className="wizard-embed">
               {renderChannelsWizard({
                 view: channelsView,
+                flow: "settings",
                 onSelectChannel: (channel) => handleSelectChannel(channel, "settings"),
                 onBack: channelsView === "login" ? () => setChannelsView("select") : undefined,
                 onQrContinue: () => setChannelsView("select")
@@ -915,6 +883,7 @@ export default function App() {
         {wizardStep === "channel" && (
           renderChannelsWizard({
             view: "select",
+            flow: "wizard",
             onSelectChannel: (channel) => handleSelectChannel(channel, "wizard"),
             onBack: () => setWizardStep("ai"),
             footer: <StepIndicator current={2} />
@@ -925,6 +894,7 @@ export default function App() {
         {wizardStep === "channel-login" && (
           renderChannelsWizard({
             view: "login",
+            flow: "wizard",
             onSelectChannel: (channel) => handleSelectChannel(channel, "wizard"),
             onBack: () => setWizardStep("channel"),
             onQrContinue: () => setWizardStep("complete"),
