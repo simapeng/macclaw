@@ -51,7 +51,7 @@ export default function App() {
   const [telegramError, setTelegramError] = useState<string | null>(null);
   const [telegramBusy, setTelegramBusy] = useState(false);
   const [telegramBotUsername, setTelegramBotUsername] = useState<string | null>(null);
-  const [modelsView, setModelsView] = useState<"select" | "login">("select");
+  const [modelsView, setModelsView] = useState<"select" | "login" | "manage">("select");
   const [channelsView, setChannelsView] = useState<"select" | "login">("select");
   const [whatsappDebugEnabled, setWhatsAppDebugEnabled] = useState(false);
   const [whatsappDebugLogs, setWhatsAppDebugLogs] = useState<string[]>([]);
@@ -450,12 +450,25 @@ export default function App() {
     }
   };
 
+  const isAIConfigured = useCallback((ai: AIProvider): boolean => {
+    if (!config?.models.primary) return false;
+    if (ai === "chatgpt") {
+      return config.models.primary.includes("openai") || config.models.primary.includes("gpt");
+    }
+    if (ai === "claude") {
+      return config.models.primary.includes("anthropic") || config.models.primary.includes("claude");
+    }
+    return false;
+  }, [config]);
+
   const handleSelectAI = (ai: AIProvider, mode: "wizard" | "settings") => {
     setSelectedAI(ai);
     if (mode === "wizard") {
       setWizardStep("ai-login");
     } else {
-      setModelsView("login");
+      // Check if AI is already configured
+      const configured = isAIConfigured(ai);
+      setModelsView(configured ? "manage" : "login");
     }
   };
 
@@ -502,7 +515,7 @@ export default function App() {
   );
 
   const renderModelsWizard = (params: {
-    view: "select" | "login";
+    view: "select" | "login" | "manage";
     onSelectAI: (ai: AIProvider) => void;
     onBack?: () => void;
     onSuccess?: () => void;
@@ -531,6 +544,31 @@ export default function App() {
           </div>
 
           <p className="wizard-hint">Requires an active Claude or ChatGPT subscription</p>
+        </>
+      ) : params.view === "manage" ? (
+        <>
+          <h2 className="wizard-title">
+            {selectedAI === "claude" ? "Claude" : "ChatGPT"} Connected ✓
+          </h2>
+          <p className="wizard-subtitle">Your AI assistant is configured and ready</p>
+
+          <div className="login-steps">
+            <div className="stat">
+              <strong>Current Model</strong>
+              <span>{config?.models.primary ?? "Unknown"}</span>
+            </div>
+            <div className="stat">
+              <strong>Status</strong>
+              <span className="success-text">Active</span>
+            </div>
+          </div>
+
+          <button
+            className="wizard-button secondary"
+            onClick={() => setModelsView("login")}
+          >
+            Re-authenticate
+          </button>
         </>
       ) : (
         <>
