@@ -10,7 +10,7 @@ import type {
 } from "../shared/ipc";
 import { TelegramSetupWizard } from "./components/TelegramSetupWizard";
 
-type AIProvider = "claude" | "chatgpt" | null;
+type AIProvider = "claude" | "chatgpt" | "gemini" | null;
 type Channel = "whatsapp" | "telegram" | null;
 type WizardStep = "welcome" | "ai" | "ai-login" | "channel" | "channel-login" | "complete";
 
@@ -37,6 +37,7 @@ export default function App() {
   const [claudeStatus, setClaudeStatus] = useState<string | null>(null);
 
   const [codexStatus, setCodexStatus] = useState<string | null>(null);
+  const [geminiStatus, setGeminiStatus] = useState<string | null>(null);
 
   const [qr, setQr] = useState<WhatsAppLoginResult>({});
   const [qrCountdown, setQrCountdown] = useState(QR_REFRESH_SECONDS);
@@ -273,10 +274,13 @@ const [modelsView, setModelsView] = useState<"select" | "login" | "manage">("sel
       const hasTelegramConfigured = cfg.telegram.configured;
 
       if (hasAIConfigured) {
+        const normalizedModel = cfg.models.primary?.toLowerCase() ?? "";
         // Detect which AI is configured
-        if (cfg.models.primary!.includes("anthropic") || cfg.models.primary!.includes("claude")) {
+        if (normalizedModel.includes("anthropic") || normalizedModel.includes("claude")) {
           setSelectedAI("claude");
-        } else if (cfg.models.primary!.includes("openai") || cfg.models.primary!.includes("gpt")) {
+        } else if (normalizedModel.includes("google-gemini-cli") || normalizedModel.includes("gemini")) {
+          setSelectedAI("gemini");
+        } else if (normalizedModel.includes("openai") || normalizedModel.includes("gpt")) {
           setSelectedAI("chatgpt");
         }
 
@@ -421,6 +425,21 @@ const [modelsView, setModelsView] = useState<"select" | "login" | "manage">("sel
     }
   };
 
+  const handleGeminiStart = async (onSuccess?: () => void) => {
+    setGeminiStatus(null);
+    const result = await window.simpleclaw.auth.geminiStart();
+    if (!result.ok) {
+      setGeminiStatus(result.error ?? "Login failed");
+      return;
+    }
+    setGeminiStatus("Login successful!");
+    if (onSuccess) {
+      setTimeout(() => {
+        onSuccess();
+      }, 1000);
+    }
+  };
+
   const handleClearWhatsAppDebug = async () => {
     await window.simpleclaw.whatsapp.clearDebugLogs();
     setWhatsAppDebugLogs([]);
@@ -434,14 +453,25 @@ const [modelsView, setModelsView] = useState<"select" | "login" | "manage">("sel
 
   const isAIConfigured = useCallback((ai: AIProvider): boolean => {
     if (!config?.models.primary) return false;
+    const normalizedModel = config.models.primary.toLowerCase();
     if (ai === "chatgpt") {
-      return config.models.primary.includes("openai") || config.models.primary.includes("gpt");
+      return normalizedModel.includes("openai") || normalizedModel.includes("gpt");
     }
     if (ai === "claude") {
-      return config.models.primary.includes("anthropic") || config.models.primary.includes("claude");
+      return normalizedModel.includes("anthropic") || normalizedModel.includes("claude");
+    }
+    if (ai === "gemini") {
+      return normalizedModel.includes("google-gemini-cli") || normalizedModel.includes("gemini");
     }
     return false;
   }, [config]);
+
+  const getAIName = useCallback((ai: AIProvider): string => {
+    if (ai === "claude") return "Claude";
+    if (ai === "chatgpt") return "ChatGPT";
+    if (ai === "gemini") return "Gemini";
+    return "Not set";
+  }, []);
 
   const handleSelectAI = (ai: AIProvider, mode: "wizard" | "settings") => {
     setSelectedAI(ai);
@@ -523,14 +553,19 @@ const [modelsView, setModelsView] = useState<"select" | "login" | "manage">("sel
               <div className="choice-name">ChatGPT</div>
               <div className="choice-provider">OpenAI</div>
             </button>
+            <button className="choice-card" onClick={() => params.onSelectAI("gemini")}>
+              <div className="choice-icon">🔵</div>
+              <div className="choice-name">Gemini</div>
+              <div className="choice-provider">Google</div>
+            </button>
           </div>
 
-          <p className="wizard-hint">Requires an active Claude or ChatGPT subscription</p>
+          <p className="wizard-hint">Requires an active Claude, ChatGPT, or Gemini subscription</p>
         </>
       ) : params.view === "manage" ? (
         <>
           <h2 className="wizard-title">
-            {selectedAI === "claude" ? "Claude" : "ChatGPT"} Connected ✓
+            {getAIName(selectedAI)} Connected ✓
           </h2>
           <p className="wizard-subtitle">Your AI assistant is configured and ready</p>
 
@@ -604,7 +639,7 @@ const [modelsView, setModelsView] = useState<"select" | "login" | "manage">("sel
                 </p>
               )}
             </>
-          ) : (
+          ) : selectedAI === "chatgpt" ? (
             <>
               <h2 className="wizard-title">Log in to ChatGPT</h2>
               <p className="wizard-subtitle">Sign in with your OpenAI account</p>
@@ -630,6 +665,36 @@ const [modelsView, setModelsView] = useState<"select" | "login" | "manage">("sel
 
               {codexStatus?.includes("failed") && (
                 <button className="wizard-button secondary" onClick={() => handleCodexStart(params.onSuccess)} style={{ marginTop: 16 }}>
+                  Try Again
+                </button>
+              )}
+            </>
+          ) : (
+            <>
+              <h2 className="wizard-title">Log in to Gemini</h2>
+              <p className="wizard-subtitle">Sign in with your Google account</p>
+
+              <button className="wizard-button primary large" onClick={() => handleGeminiStart(params.onSuccess)}>
+                Sign in with Google
+              </button>
+              <p className="button-hint">Opens in your browser</p>
+
+              {geminiStatus && (
+                <p
+                  className={
+                    geminiStatus.includes("successful")
+                      ? "success-text"
+                      : geminiStatus.includes("failed")
+                        ? "error-text"
+                        : ""
+                  }
+                >
+                  {geminiStatus}
+                </p>
+              )}
+
+              {geminiStatus?.includes("failed") && (
+                <button className="wizard-button secondary" onClick={() => handleGeminiStart(params.onSuccess)} style={{ marginTop: 16 }}>
                   Try Again
                 </button>
               )}
@@ -827,7 +892,7 @@ const [modelsView, setModelsView] = useState<"select" | "login" | "manage">("sel
                   <div className="info-item">
                     <span className="info-label">AI Assistant</span>
                     <span className="info-value">
-                      {selectedAI === "claude" ? "Claude" : selectedAI === "chatgpt" ? "ChatGPT" : "Not set"}
+                      {getAIName(selectedAI)}
                     </span>
                   </div>
                   <div className="info-item">
@@ -953,7 +1018,7 @@ const [modelsView, setModelsView] = useState<"select" | "login" | "manage">("sel
             <h1 className="wizard-title">You're All Set!</h1>
             <p className="wizard-subtitle">Your AI assistant is ready</p>
             <p className="wizard-description">
-              Chat with {selectedAI === "claude" ? "Claude" : "ChatGPT"} via {selectedChannel === "whatsapp" ? "WhatsApp" : "Telegram"}
+              Chat with {getAIName(selectedAI)} via {selectedChannel === "whatsapp" ? "WhatsApp" : "Telegram"}
             </p>
 
             <button className="wizard-button primary large" onClick={handleComplete}>

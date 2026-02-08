@@ -6,10 +6,11 @@ import fsSync from "node:fs";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import * as pty from "@lydell/node-pty";
-import { loginOpenAICodex } from "@mariozechner/pi-ai";
+import { loginGeminiCli, loginOpenAICodex } from "@mariozechner/pi-ai";
 import type {
   ClaudeStartResult,
   CodexOAuthResult,
+  GeminiOAuthResult,
   GatewayStatus,
   SessionSummary,
   SimpleClawConfig,
@@ -514,6 +515,36 @@ async function startCodexOAuth(): Promise<CodexOAuthResult> {
   } catch (err) {
     codexInputResolver = null;
     codexInputRejecter = null;
+    return { ok: false, error: String(err) };
+  }
+}
+
+async function startGeminiOAuth(): Promise<GeminiOAuthResult> {
+  try {
+    const creds = await loginGeminiCli(
+      async (info) => {
+        await shell.openExternal(info.url);
+      },
+      () => undefined
+    );
+    if (!creds || typeof creds.access !== "string" || typeof creds.refresh !== "string") {
+      return { ok: false, error: "Gemini OAuth failed: missing credentials" };
+    }
+    const profileEmail = typeof creds.email === "string" ? creds.email.trim() : "";
+    const profileId = `google-gemini-cli:${profileEmail || "default"}`;
+    await upsertAuthProfile(profileId, {
+      type: "oauth",
+      provider: "google-gemini-cli",
+      access: creds.access,
+      refresh: creds.refresh,
+      expires: creds.expires,
+      email: typeof creds.email === "string" ? creds.email : undefined,
+      projectId: typeof creds.projectId === "string" ? creds.projectId : undefined
+    });
+    await updateAuthConfig(profileId, "google-gemini-cli", "oauth");
+    await updateDefaultModel("google-gemini-cli/gemini-3-pro-preview");
+    return { ok: true };
+  } catch (err) {
     return { ok: false, error: String(err) };
   }
 }
@@ -1076,6 +1107,7 @@ function setupIpc() {
   ipcMain.handle("auth:claude:start", startClaudeSetupToken);
   ipcMain.handle("auth:claude:submit", (_event, token: string) => submitClaudeToken(token));
   ipcMain.handle("auth:codex:start", startCodexOAuth);
+  ipcMain.handle("auth:gemini:start", startGeminiOAuth);
   ipcMain.handle("auth:codex:submit", (_event, input: string) => submitCodexInput(input));
 
   ipcMain.handle("whatsapp:login:start", (_event, options?: { force?: boolean }) => whatsappLoginStart(options));

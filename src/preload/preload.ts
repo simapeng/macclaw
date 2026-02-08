@@ -13,6 +13,7 @@ const api: SimpleClawApi = {
     claudeStart: () => ipcRenderer.invoke("auth:claude:start"),
     claudeSubmitToken: (token) => ipcRenderer.invoke("auth:claude:submit", token),
     codexStart: () => ipcRenderer.invoke("auth:codex:start"),
+    geminiStart: () => ipcRenderer.invoke("auth:gemini:start"),
     codexSubmit: (input) => ipcRenderer.invoke("auth:codex:submit", input)
   },
   whatsapp: {

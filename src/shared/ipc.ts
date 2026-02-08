@@ -28,6 +28,11 @@ export type CodexOAuthResult = {
   error?: string;
 };
 
+export type GeminiOAuthResult = {
+  ok: boolean;
+  error?: string;
+};
+
 export type WhatsAppLoginResult = {
   qrDataUrl?: string;
   status?: string;
@@ -93,6 +98,7 @@ export type SimpleClawApi = {
     claudeStart: () => Promise<ClaudeStartResult>;
     claudeSubmitToken: (token: string) => Promise<ClaudeTokenResult>;
     codexStart: () => Promise<CodexOAuthResult>;
+    geminiStart: () => Promise<GeminiOAuthResult>;
     codexSubmit: (input: string) => Promise<void>;
   };
   whatsapp: {
