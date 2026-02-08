@@ -104,6 +104,7 @@ body {
   letter-spacing: 1px;
   text-transform: uppercase;
   background: linear-gradient(135deg, #fff 0%, #a5b4fc 100%);
+  background-clip: text;
   -webkit-background-clip: text;
   -webkit-text-fill-color: transparent;
   display: flex;
@@ -420,6 +421,7 @@ body {
   font-weight: 700;
   margin: 0 0 12px 0;
   background: linear-gradient(135deg, #fff 0%, #cbd5e1 100%);
+  background-clip: text;
   -webkit-background-clip: text;
   -webkit-text-fill-color: transparent;
   letter-spacing: -1px;
@@ -445,25 +447,25 @@ body {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  padding: 16px 40px;
-  border-radius: 100px;
-  font-size: 16px;
+  padding: 12px 24px;
+  border-radius: var(--radius-lg);
+  font-size: 14px;
   font-weight: 600;
   cursor: pointer;
   transition: all 0.3s ease;
-  min-width: 180px;
+  min-width: 140px;
 }
 
 .wizard-button.primary {
   background: linear-gradient(135deg, #8b5cf6 0%, #6366f1 100%);
   color: white;
-  box-shadow: 0 0 20px rgba(99, 102, 241, 0.4);
-  border: 1px solid rgba(255, 255, 255, 0.2);
+  box-shadow: 0 4px 12px rgba(99, 102, 241, 0.3);
+  border: 1px solid rgba(255, 255, 255, 0.1);
 }
 
 .wizard-button.primary:hover {
-  transform: translateY(-2px);
-  box-shadow: 0 0 30px rgba(99, 102, 241, 0.6);
+  transform: translateY(-1px);
+  box-shadow: 0 6px 16px rgba(99, 102, 241, 0.5);
   filter: brightness(1.1);
 }
 
@@ -490,9 +492,9 @@ body {
 }
 
 .wizard-button.large {
-  width: 100%;
-  padding: 20px;
-  font-size: 18px;
+  padding: 16px 32px;
+  font-size: 16px;
+  min-width: 200px;
 }
 
 .back-button {
@@ -751,6 +753,10 @@ body {
   gap: 16px;
   justify-content: center;
   width: 100%;
+}
+
+.qr-main-actions .wizard-button {
+  flex: 1;
 }
 
 .qr-sub-actions {
