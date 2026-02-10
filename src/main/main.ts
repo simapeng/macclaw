@@ -1,5 +1,3 @@
-import { app, BrowserWindow, ipcMain, shell } from "electron";
-import updater from "electron-updater";
 import crypto from "node:crypto";
 import fs from "node:fs/promises";
 import fsSync from "node:fs";
@@ -8,25 +6,79 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import * as pty from "@lydell/node-pty";
 import { loginGeminiCli, loginOpenAICodex } from "@mariozechner/pi-ai";
 import type {
+  AuthProfileSummary,
   ClaudeStartResult,
   CodexOAuthResult,
   GeminiOAuthResult,
   GatewayStatus,
   SessionSummary,
   SimpleClawConfig,
+  TelegramAllowlistMutationResult,
   TelegramBindRequest,
   TelegramBindResult,
+  WhatsAppAllowlistMutationResult,
   WhatsAppLoginResult,
   WhatsAppLogoutResult
 } from "../shared/ipc";
 
-const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const isDev = !app.isPackaged;
+// Define __dirname and __filename for ESM
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+
+// Access electron modules
+let app: any, BrowserWindow: any, ipcMain: any, shell: any, updater: any;
+let isDev: boolean = false;
+
+// Import electron-updater first
+const updaterModulePromise = import("electron-updater");
+
+// Initialize electron modules - Electron injects these into the ESM namespace at runtime
+// This uses a small delay to allow Electron to set up the module system
+const initPromise = new Promise<void>((resolve) => {
+  // First attempt: try to import immediately (might work if Electron has already set it up)
+  let resolved = false;
+  const attempts = 50; // Try up to 50 times over 5 seconds
+  let attemptCount = 0;
+
+  const tryInit = async () => {
+    try {
+      // Try dynamic import - Electron should have hooked this to provide the module
+      const electron = await import("electron");
+      app = (electron as any).app;
+      BrowserWindow = (electron as any).BrowserWindow;
+      ipcMain = (electron as any).ipcMain;
+      shell = (electron as any).shell;
+
+      if (app) {
+        const updMod = await updaterModulePromise;
+        updater = updMod.default;
+        isDev = !app.isPackaged;
+        resolved = true;
+        resolve();
+      }
+    } catch (e) {
+      // Not ready yet, wait a bit
+      attemptCount++;
+      if (attemptCount < attempts) {
+        setTimeout(tryInit, 100);
+      } else {
+        // Give up and resolve anyway - error handling will catch issues
+        resolve();
+      }
+    }
+  };
+
+  // Start trying
+  tryInit();
+});
 
 const GATEWAY_PORT = 18789;
 const GATEWAY_STOP_TIMEOUT_MS = 5000;
+const GATEWAY_RECYCLE_TIMEOUT_MS = 15000;
 const APP_FORCE_EXIT_TIMEOUT_MS = 8000;
 const SESSION_STORE_RELATIVE = ["agents", "main", "sessions", "sessions.json"];
+const DEBUG_CLAUDE_SETUP_LOG = process.env.SIMPLECLAW_DEBUG_CLAUDE_SETUP_LOG === "1";
+const DEBUG_CLAUDE_TOKEN_LOG = process.env.SIMPLECLAW_DEBUG_CLAUDE_TOKEN_LOG === "1";
 
 const logBuffer: string[] = [];
 const MAX_LOG_LINES = 2000;
@@ -45,15 +97,37 @@ let appShutdownInProgress = false;
 
 let claudePty: pty.IPty | null = null;
 let claudeLoginUrl: string | undefined;
+let claudeSetupToken: string | undefined;
+let claudeOutputBuffer = "";
 let codexInputResolver: ((value: string) => void) | null = null;
 let codexInputRejecter: ((err: Error) => void) | null = null;
+
+function sendToRenderer(channel: string, ...args: unknown[]) {
+  const win = mainWindow;
+  if (!win || win.isDestroyed()) {
+    return;
+  }
+  const contents = win.webContents;
+  if (!contents || contents.isDestroyed()) {
+    return;
+  }
+  try {
+    contents.send(channel, ...args);
+  } catch (err) {
+    const message = String(err);
+    if (message.includes("Object has been destroyed")) {
+      return;
+    }
+    console.warn(`[main] failed to send ipc event "${channel}": ${message}`);
+  }
+}
 
 function pushLog(line: string) {
   logBuffer.push(line);
   if (logBuffer.length > MAX_LOG_LINES) {
     logBuffer.splice(0, logBuffer.length - MAX_LOG_LINES);
   }
-  mainWindow?.webContents.send("gateway:log", line);
+  sendToRenderer("gateway:log", line);
 }
 
 function formatLogArgs(args: unknown[]): string {
@@ -73,18 +147,46 @@ function pushWhatsAppDebug(line: string) {
   if (whatsappDebugBuffer.length > MAX_WHATSAPP_LOG_LINES) {
     whatsappDebugBuffer.splice(0, whatsappDebugBuffer.length - MAX_WHATSAPP_LOG_LINES);
   }
-  mainWindow?.webContents.send("whatsapp:debug", line);
+  sendToRenderer("whatsapp:debug", line);
 }
 
 function emitGatewayStatus() {
-  mainWindow?.webContents.send("gateway:status", getGatewayStatus());
+  sendToRenderer("gateway:status", getGatewayStatus());
+}
+
+function stripAnsi(value: string): string {
+  return value
+    .replace(/\u001b\[[0-9;?]*[ -/]*[@-~]/g, "")
+    .replace(/\u001b\][^\u0007]*(?:\u0007|\u001b\\)/g, "");
+}
+
+function maskTokenForLog(token: string): string {
+  if (DEBUG_CLAUDE_TOKEN_LOG) {
+    return token;
+  }
+  if (token.length <= 20) {
+    return `${token.slice(0, 6)}…`;
+  }
+  return `${token.slice(0, 14)}…${token.slice(-10)}`;
 }
 
 function getResourceRoot(): string {
   if (isDev) {
     return path.resolve(__dirname, "..", "..", "resources");
   }
-  return process.resourcesPath;
+  // process.resourcesPath points to app's Resources directory
+  // which is /path/to/SimpleClaw.app/Contents/Resources
+  const resourcesPath = process.resourcesPath;
+
+  // Check if we have unpacked resources (asarUnpack was used)
+  // When asarUnpack: - resources/** is configured, files are extracted to:
+  // /path/to/SimpleClaw.app/Contents/Resources/app.asar.unpacked/resources
+  const unpackedPath = path.join(resourcesPath, "app.asar.unpacked", "resources");
+  if (fsSync.existsSync(unpackedPath)) {
+    return unpackedPath;
+  }
+
+  return resourcesPath;
 }
 
 function getOpenClawRoot(): string {
@@ -93,7 +195,15 @@ function getOpenClawRoot(): string {
     // dist/main/main.mjs (or src/main/*) -> repo root
     return path.resolve(__dirname, "..", "..", "..");
   }
-  return path.join(getResourceRoot(), "openclaw");
+  // In production, openclaw resources should be in the app's resources directory
+  const root = path.join(getResourceRoot(), "openclaw");
+
+  // Debug logging
+  const serverExists = fsSync.existsSync(path.join(root, "dist", "gateway", "server.js"));
+  pushLog(`[gateway] getOpenClawRoot: root=${root}, serverExists=${serverExists}`);
+  console.log(`[gateway] getOpenClawRoot: resourcesPath=${process.resourcesPath}, root=${root}, serverExists=${serverExists}`);
+
+  return root;
 }
 
 function getClaudeBinDir(): string {
@@ -274,6 +384,8 @@ function createWhatsAppRuntime() {
 async function importOpenClawDist<T>(relativePath: string): Promise<T> {
   const modulePath = path.join(getOpenClawRoot(), "dist", relativePath);
   const moduleUrl = pathToFileURL(modulePath).href;
+  pushLog(`[gateway] importing module: ${modulePath}`);
+  console.log(`[gateway] importing module: ${modulePath}`);
   return (await import(moduleUrl)) as T;
 }
 
@@ -282,15 +394,25 @@ async function startGateway(): Promise<GatewayStatus> {
   await ensureDefaultConfig();
 
   // Log startup details for debugging
+  const ocRoot = getOpenClawRoot();
+  const statDir = getStateDir();
+  const cfgPath = getConfigPath();
+  const serverPath = path.join(ocRoot, "dist", "gateway", "server.js");
+
   console.log(`[gateway] Starting gateway (in-process)...`);
-  console.log(`[gateway] OpenClaw root: ${getOpenClawRoot()}`);
-  console.log(`[gateway] State dir: ${getStateDir()}`);
-  console.log(`[gateway] Config path: ${getConfigPath()}`);
+  console.log(`[gateway] isDev: ${isDev}, app.isPackaged: ${app?.isPackaged}`);
+  console.log(`[gateway] __dirname: ${__dirname}`);
+  console.log(`[gateway] process.resourcesPath: ${process.resourcesPath}`);
+  console.log(`[gateway] OpenClaw root: ${ocRoot}`);
+  console.log(`[gateway] State dir: ${statDir}`);
+  console.log(`[gateway] Config path: ${cfgPath}`);
+  console.log(`[gateway] Server path: ${serverPath}`);
+  console.log(`[gateway] Server exists: ${fsSync.existsSync(serverPath)}`);
 
   pushLog(`[gateway] Starting gateway (in-process)...`);
-  pushLog(`[gateway] OpenClaw root: ${getOpenClawRoot()}`);
-  pushLog(`[gateway] State dir: ${getStateDir()}`);
-  pushLog(`[gateway] Config path: ${getConfigPath()}`);
+  pushLog(`[gateway] OpenClaw root: ${ocRoot}`);
+  pushLog(`[gateway] Server path: ${serverPath}`);
+  pushLog(`[gateway] Server exists: ${fsSync.existsSync(serverPath)}`);
 
   try {
     applyOpenClawEnv();
@@ -327,19 +449,35 @@ async function stopGateway(): Promise<GatewayStatus> {
   return getGatewayStatus();
 }
 
+async function withTimeout<T>(promise: Promise<T>, timeoutMs: number, label: string): Promise<T> {
+  let timeoutHandle: ReturnType<typeof setTimeout> | undefined;
+  const timeoutPromise = new Promise<never>((_, reject) => {
+    timeoutHandle = setTimeout(() => {
+      reject(new Error(`${label} timed out after ${timeoutMs}ms`));
+    }, timeoutMs);
+  });
+  try {
+    return await Promise.race([promise, timeoutPromise]);
+  } finally {
+    if (timeoutHandle) {
+      clearTimeout(timeoutHandle);
+    }
+  }
+}
+
 async function recycleGatewayIfRunning(reason: string): Promise<{ recycled: boolean; error?: string }> {
   if (!gatewayServer) {
     return { recycled: false };
   }
 
   try {
-    await stopGateway();
+    await withTimeout(stopGateway(), GATEWAY_RECYCLE_TIMEOUT_MS, `Stop gateway (${reason})`);
   } catch (err) {
     return { recycled: false, error: `Failed to stop gateway (${reason}): ${String(err)}` };
   }
 
   try {
-    await startGateway();
+    await withTimeout(startGateway(), GATEWAY_RECYCLE_TIMEOUT_MS, `Start gateway (${reason})`);
     return { recycled: true };
   } catch (err) {
     return { recycled: false, error: `Failed to restart gateway (${reason}): ${String(err)}` };
@@ -396,14 +534,102 @@ async function shutdownApp(reason: string) {
 }
 
 function parseClaudeLoginUrl(output: string): string | undefined {
-  const match = output.match(/https?:\/\/\S+/g);
+  const match = output.match(/https?:\/\/[^\s)]+/g);
   if (!match) return undefined;
-  return match.find((url) => url.includes("claude.ai")) ?? match[0];
+  return match.find((url) => /claude\.ai|claude\.com/.test(url)) ?? match[0];
+}
+
+function parseClaudeSetupToken(output: string): string | undefined {
+  const normalized = output.replace(/\r/g, "\n");
+  const start = normalized.lastIndexOf("sk-ant-oat01-");
+  if (start < 0) {
+    return undefined;
+  }
+
+  const lines = normalized.slice(start).split("\n");
+  let token = "";
+  let collecting = false;
+
+  for (const rawLine of lines) {
+    const line = rawLine.trim();
+    if (!line) {
+      if (collecting) {
+        break;
+      }
+      continue;
+    }
+
+    if (!collecting) {
+      const idx = line.indexOf("sk-ant-oat01-");
+      if (idx < 0) {
+        continue;
+      }
+      token = line.slice(idx).replace(/\s+/g, "");
+      collecting = true;
+      continue;
+    }
+
+    // Token wraps across terminal lines; keep consuming only token-safe chunks.
+    if (/^[A-Za-z0-9_-]+$/.test(line)) {
+      token += line;
+      continue;
+    }
+
+    break;
+  }
+
+  const match = token.match(/^sk-ant-oat01-[A-Za-z0-9_-]{80,}$/);
+  return match?.[0];
+}
+
+function normalizeClaudeTokenInput(raw: string): string {
+  const compact = raw.replace(/\s+/g, "");
+  const start = compact.indexOf("sk-ant-oat01-");
+  if (start < 0) {
+    return raw.trim();
+  }
+  let candidate = compact.slice(start);
+  for (const marker of [
+    "Storethistokensecurely",
+    "Usethistokenbysetting",
+    "exportCLAUDE_CODE_OAUTH_TOKEN=",
+  ]) {
+    const idx = candidate.indexOf(marker);
+    if (idx > 0) {
+      candidate = candidate.slice(0, idx);
+    }
+  }
+  const match = candidate.match(/^sk-ant-oat01-[A-Za-z0-9_-]+/);
+  return match?.[0] ?? raw.trim();
+}
+
+function sanitizeClaudeOutputForLog(output: string): string {
+  const plain = stripAnsi(output).replace(/\r/g, "").trim();
+  if (!plain) return "";
+  if (DEBUG_CLAUDE_SETUP_LOG) {
+    return plain;
+  }
+  if (
+    plain.includes("sk-ant-oat01-") ||
+    /Your OAuth token/i.test(plain) ||
+    plain.includes("CLAUDE_CODE_OAUTH_TOKEN")
+  ) {
+    return "[redacted sensitive Claude auth output]";
+  }
+  return plain;
 }
 
 async function startClaudeSetupToken(): Promise<ClaudeStartResult> {
-  if (claudePty) return { loginUrl: claudeLoginUrl, message: "setup-token already running" };
+  if (claudePty) {
+    return {
+      loginUrl: claudeLoginUrl,
+      token: claudeSetupToken,
+      message: "setup-token already running"
+    };
+  }
   claudeLoginUrl = undefined;
+  claudeSetupToken = undefined;
+  claudeOutputBuffer = "";
   claudePty = pty.spawn("claude", ["setup-token"], {
     name: "xterm-256color",
     cols: 80,
@@ -412,17 +638,30 @@ async function startClaudeSetupToken(): Promise<ClaudeStartResult> {
     env: buildGatewayEnv()
   });
   claudePty.onData((data) => {
-    pushLog(`[claude] ${data.trim()}`);
-    const url = parseClaudeLoginUrl(data);
+    const plain = stripAnsi(data);
+    claudeOutputBuffer = (claudeOutputBuffer + plain).slice(-200_000);
+
+    const line = sanitizeClaudeOutputForLog(data);
+    if (line) pushLog(`[claude] ${line}`);
+
+    const url = parseClaudeLoginUrl(plain);
     if (url && !claudeLoginUrl) {
       claudeLoginUrl = url;
-      mainWindow?.webContents.send("auth:claude:url", url);
+      sendToRenderer("auth:claude:url", url);
+    }
+
+    const token = parseClaudeSetupToken(claudeOutputBuffer);
+    if (token && !claudeSetupToken && !validateClaudeToken(token)) {
+      claudeSetupToken = token;
+      sendToRenderer("auth:claude:token", token);
+      pushLog(`[claude] setup-token detected: ${maskTokenForLog(token)}`);
     }
   });
   claudePty.onExit(() => {
     claudePty = null;
+    claudeOutputBuffer = "";
   });
-  return { loginUrl: claudeLoginUrl };
+  return { loginUrl: claudeLoginUrl, token: claudeSetupToken };
 }
 
 function validateClaudeToken(token: string): string | undefined {
@@ -459,29 +698,17 @@ async function updateAuthConfig(profileId: string, provider: string, mode: "toke
   await writeConfig(config);
 }
 
-async function updateDefaultModel(model: string) {
-  const config = await readConfig();
-  const agents = (config.agents ?? {}) as Record<string, unknown>;
-  const defaults = (agents.defaults ?? {}) as Record<string, unknown>;
-  const modelConfig = (defaults.model ?? {}) as Record<string, unknown>;
-  modelConfig.primary = model;
-  defaults.model = modelConfig;
-  agents.defaults = defaults;
-  config.agents = agents;
-  await writeConfig(config);
-}
-
 async function submitClaudeToken(token: string) {
-  const error = validateClaudeToken(token);
+  const normalizedToken = normalizeClaudeTokenInput(token);
+  const error = validateClaudeToken(normalizedToken);
   if (error) return { ok: false, error };
   const profileId = "anthropic:default";
   await upsertAuthProfile(profileId, {
     type: "token",
     provider: "anthropic",
-    token: token.trim()
+    token: normalizedToken
   });
   await updateAuthConfig(profileId, "anthropic", "token");
-  await updateDefaultModel("anthropic/claude-opus-4-5");
   return { ok: true };
 }
 
@@ -508,7 +735,6 @@ async function startCodexOAuth(): Promise<CodexOAuthResult> {
       ...creds
     });
     await updateAuthConfig(profileId, "openai-codex", "oauth");
-    await updateDefaultModel("openai-codex/gpt-5.2");
     codexInputResolver = null;
     codexInputRejecter = null;
     return { ok: true };
@@ -542,7 +768,6 @@ async function startGeminiOAuth(): Promise<GeminiOAuthResult> {
       projectId: typeof creds.projectId === "string" ? creds.projectId : undefined
     });
     await updateAuthConfig(profileId, "google-gemini-cli", "oauth");
-    await updateDefaultModel("google-gemini-cli/gemini-3-pro-preview");
     return { ok: true };
   } catch (err) {
     return { ok: false, error: String(err) };
@@ -604,6 +829,15 @@ async function whatsappLoginWait(): Promise<WhatsAppLoginResult> {
       }) => Promise<{ connected: boolean; message: string }>;
     }>("web/login-qr.js");
     const result = await waitForWebLogin({ runtime });
+    if (result.connected) {
+      const gatewayRecycle = await recycleGatewayIfRunning("apply-whatsapp-login");
+      if (gatewayRecycle.error) {
+        pushLog(`[gateway] ${gatewayRecycle.error}`);
+        pushWhatsAppDebug(`[whatsapp][warn] ${gatewayRecycle.error}`);
+      } else if (gatewayRecycle.recycled) {
+        pushWhatsAppDebug("[whatsapp] gateway reloaded after successful login");
+      }
+    }
     return {
       status: result.connected ? "logged_in" : result.message
     };
@@ -857,15 +1091,61 @@ async function whatsappLogout(): Promise<WhatsAppLogoutResult> {
   }
 }
 
-async function setAllowlist(numbers: string[]) {
-  const config = await readConfig();
-  const channels = (config.channels ?? {}) as Record<string, unknown>;
-  const whatsapp = (channels.whatsapp ?? {}) as Record<string, unknown>;
-  whatsapp.dmPolicy = "allowlist";
-  whatsapp.allowFrom = numbers;
-  channels.whatsapp = whatsapp;
-  config.channels = channels;
-  await writeConfig(config);
+function normalizeWhatsAppAllowFromEntry(value: string): string {
+  return value.trim();
+}
+
+function isWhatsAppE164(value: string): boolean {
+  return /^\+[1-9]\d{7,14}$/.test(value);
+}
+
+function parseWhatsAppAllowFromEntries(entries: string[]): { allowFrom: string[]; invalid: string[] } {
+  const flattened = entries
+    .flatMap((entry) => entry.split(/[\n,;]+/g))
+    .map((entry) => normalizeWhatsAppAllowFromEntry(entry))
+    .filter(Boolean);
+  const allowFrom: string[] = [];
+  const invalid: string[] = [];
+
+  for (const entry of flattened) {
+    if (!isWhatsAppE164(entry)) {
+      invalid.push(entry);
+      continue;
+    }
+    allowFrom.push(entry);
+  }
+
+  const deduped = [...new Map(allowFrom.map((entry) => [entry, entry])).values()];
+  return { allowFrom: deduped, invalid };
+}
+
+async function setAllowlist(numbers: string[]): Promise<WhatsAppAllowlistMutationResult> {
+  try {
+    const parsedAllowFrom = parseWhatsAppAllowFromEntries(numbers);
+    if (parsedAllowFrom.invalid.length > 0) {
+      return {
+        ok: false,
+        error: `Invalid WhatsApp number(s): ${parsedAllowFrom.invalid.join(", ")}. Use E.164 format, e.g. +15551234567.`
+      };
+    }
+
+    const config = await readConfig();
+    const channels = (config.channels ?? {}) as Record<string, unknown>;
+    const whatsapp = (channels.whatsapp ?? {}) as Record<string, unknown>;
+    whatsapp.dmPolicy = "allowlist";
+    whatsapp.allowFrom = parsedAllowFrom.allowFrom;
+    channels.whatsapp = whatsapp;
+    config.channels = channels;
+    await writeConfig(config);
+
+    return {
+      ok: true,
+      status: "WhatsApp allowlist updated. Changes are live immediately.",
+      allowFrom: parsedAllowFrom.allowFrom
+    };
+  } catch (err) {
+    return { ok: false, error: String(err) };
+  }
 }
 
 function normalizeTelegramAllowFromEntry(value: string): string {
@@ -875,6 +1155,21 @@ function normalizeTelegramAllowFromEntry(value: string): string {
 function isTelegramUsername(raw: string): boolean {
   const username = raw.startsWith("@") ? raw.slice(1) : raw;
   return /^[A-Za-z][A-Za-z0-9_]{4,31}$/.test(username);
+}
+
+function parseTelegramAllowlistUsername(value: string): { username?: string; error?: string } {
+  const normalized = normalizeTelegramAllowFromEntry(value);
+  if (!normalized) {
+    return { error: "Telegram username is required." };
+  }
+  if (/[\n,;]/.test(normalized)) {
+    return { error: "Only one Telegram username can be edited at a time." };
+  }
+  const username = normalized.startsWith("@") ? normalized : `@${normalized}`;
+  if (!isTelegramUsername(username)) {
+    return { error: "Only Telegram usernames are supported. Use @username." };
+  }
+  return { username };
 }
 
 function parseTelegramAllowFromEntries(entries: string[]): { allowFrom: string[]; invalid: string[] } {
@@ -989,6 +1284,89 @@ async function bindTelegramLogin(request: TelegramBindRequest): Promise<Telegram
   }
 }
 
+async function mutateTelegramAllowlist(
+  action: "add" | "remove",
+  userInput: string,
+): Promise<TelegramAllowlistMutationResult> {
+  try {
+    await ensureDefaultConfig();
+    const parsedUser = parseTelegramAllowlistUsername(userInput);
+    if (!parsedUser.username) {
+      return {
+        ok: false,
+        error: parsedUser.error ?? "Telegram username is required."
+      };
+    }
+
+    const config = await readConfig();
+    const channels = (config.channels ?? {}) as Record<string, unknown>;
+    const telegram = (channels.telegram ?? {}) as Record<string, unknown>;
+    const botToken = typeof telegram.botToken === "string" ? telegram.botToken.trim() : "";
+    if (!botToken) {
+      return {
+        ok: false,
+        error: "Telegram is not configured. Please set up Telegram first."
+      };
+    }
+
+    const currentAllowFrom = Array.isArray(telegram.allowFrom)
+      ? (telegram.allowFrom as string[]).filter((entry) => typeof entry === "string" && entry.trim().length > 0)
+      : [];
+    const usernameKey = parsedUser.username.toLowerCase();
+
+    let nextAllowFrom = currentAllowFrom;
+    if (action === "add") {
+      const alreadyExists = currentAllowFrom.some((entry) => entry.toLowerCase() === usernameKey);
+      if (alreadyExists) {
+        return {
+          ok: true,
+          status: `${parsedUser.username} is already in allowed users.`,
+          allowFrom: currentAllowFrom
+        };
+      }
+      nextAllowFrom = [...currentAllowFrom, parsedUser.username];
+    } else {
+      const filtered = currentAllowFrom.filter((entry) => entry.toLowerCase() !== usernameKey);
+      if (filtered.length === currentAllowFrom.length) {
+        return {
+          ok: true,
+          status: `${parsedUser.username} is not in allowed users.`,
+          allowFrom: currentAllowFrom
+        };
+      }
+      nextAllowFrom = filtered;
+    }
+
+    telegram.enabled = true;
+    telegram.dmPolicy = "allowlist";
+    telegram.allowFrom = nextAllowFrom;
+    channels.telegram = telegram;
+    config.channels = channels;
+    await writeConfig(config);
+
+    const gatewayRecycle = await recycleGatewayIfRunning("update-telegram-allowlist");
+    if (gatewayRecycle.error) {
+      pushLog(`[gateway] ${gatewayRecycle.error}`);
+    }
+    const actionLabel = action === "add" ? "Added" : "Removed";
+    const status = gatewayRecycle.error
+      ? `${actionLabel} ${parsedUser.username}. Gateway reload failed, please restart gateway manually.`
+      : gatewayRecycle.recycled
+        ? `${actionLabel} ${parsedUser.username}. Gateway reloaded automatically.`
+        : `${actionLabel} ${parsedUser.username}.`;
+
+    return {
+      ok: true,
+      status,
+      allowFrom: nextAllowFrom,
+      gatewayRecycled: gatewayRecycle.recycled,
+      restartRequired: Boolean(gatewayRecycle.error)
+    };
+  } catch (err) {
+    return { ok: false, error: String(err) };
+  }
+}
+
 function hasConfiguredTelegramToken(telegram: Record<string, unknown>): boolean {
   if (typeof telegram.botToken === "string" && telegram.botToken.trim().length > 0) {
     return true;
@@ -1032,26 +1410,76 @@ async function listRecentSessions(): Promise<SessionSummary[]> {
   }
 }
 
+function normalizeAuthProfileMode(mode: unknown): "token" | "oauth" | "api_key" | undefined {
+  if (mode === "token" || mode === "oauth" || mode === "api_key") {
+    return mode;
+  }
+  if (mode === "api-key") {
+    return "api_key";
+  }
+  return undefined;
+}
+
+async function readConfiguredAuthProfiles(
+  config: Record<string, unknown>,
+): Promise<AuthProfileSummary[]> {
+  const cfgAuth = readRecord(config.auth);
+  const cfgProfiles = readRecord(cfgAuth?.profiles) ?? {};
+
+  let storedProfiles: Record<string, unknown> = {};
+  try {
+    const raw = await fs.readFile(getAuthProfilesPath(), "utf8");
+    const parsed = JSON.parse(raw) as Record<string, unknown>;
+    storedProfiles = readRecord(readRecord(parsed)?.profiles) ?? {};
+  } catch {
+    storedProfiles = {};
+  }
+
+  const profileIds = new Set<string>([
+    ...Object.keys(cfgProfiles),
+    ...Object.keys(storedProfiles),
+  ]);
+  const summaries: AuthProfileSummary[] = [];
+
+  for (const profileId of profileIds) {
+    if (!profileId) {
+      continue;
+    }
+    const cfgEntry = readRecord(cfgProfiles[profileId]);
+    const storedEntry = readRecord(storedProfiles[profileId]);
+    const providerRaw = cfgEntry?.provider ?? storedEntry?.provider;
+    const provider = typeof providerRaw === "string" ? providerRaw.trim() : "";
+    if (!provider) {
+      continue;
+    }
+    const mode = normalizeAuthProfileMode(cfgEntry?.mode ?? storedEntry?.type ?? storedEntry?.mode);
+    summaries.push({
+      id: profileId,
+      provider,
+      mode,
+      hasCredential: Boolean(storedEntry),
+    });
+  }
+
+  return summaries.sort((a, b) => a.id.localeCompare(b.id));
+}
+
 async function getSimpleClawConfig(): Promise<SimpleClawConfig> {
   const config = await readConfig();
   const gateway = (config.gateway ?? {}) as Record<string, unknown>;
   const auth = (gateway.auth ?? {}) as Record<string, unknown>;
-  const agents = (config.agents ?? {}) as Record<string, unknown>;
-  const defaults = (agents.defaults ?? {}) as Record<string, unknown>;
-  const model = (defaults.model ?? {}) as Record<string, unknown>;
   const channels = (config.channels ?? {}) as Record<string, unknown>;
   const whatsapp = (channels.whatsapp ?? {}) as Record<string, unknown>;
   const telegram = (channels.telegram ?? {}) as Record<string, unknown>;
   const whatsappConfigured = await hasConfiguredWhatsAppAuthState();
+  const authProfiles = await readConfiguredAuthProfiles(config);
   return {
     gateway: {
       port: Number(gateway.port ?? GATEWAY_PORT)
     },
     auth: {
-      token: typeof auth.token === "string" ? auth.token : undefined
-    },
-    models: {
-      primary: typeof model.primary === "string" ? model.primary : undefined
+      token: typeof auth.token === "string" ? auth.token : undefined,
+      profiles: authProfiles
     },
     whatsapp: {
       configured: whatsappConfigured,
@@ -1078,20 +1506,30 @@ function createWindow() {
     webPreferences: {
       contextIsolation: true,
       nodeIntegration: false,
-      preload: path.join(__dirname, "..", "preload", "preload.cjs")
+      sandbox: true,  // ✅ 启用 Renderer 进程沙箱
+      preload: path.join(__dirname, "..", "preload", "preload.js")
     }
   });
 
   mainWindow.once("ready-to-show", () => {
     mainWindow?.show();
   });
+  mainWindow.on("closed", () => {
+    mainWindow = null;
+  });
 
   if (isDev) {
-    mainWindow.loadURL("http://localhost:5173");
+    mainWindow.loadURL("http://localhost:5173").catch((err: unknown) => {
+      console.error("[main] failed to load dev server:", err);
+      pushLog(`[main] failed to load dev server: ${String(err)}`);
+    });
     mainWindow.webContents.openDevTools({ mode: "detach" });
   } else {
     const indexPath = path.join(__dirname, "..", "renderer", "index.html");
-    mainWindow.loadFile(indexPath);
+    mainWindow.loadFile(indexPath).catch((err: unknown) => {
+      console.error("[main] failed to load file:", err);
+      pushLog(`[main] failed to load file: ${String(err)}`);
+    });
   }
 }
 
@@ -1121,6 +1559,12 @@ function setupIpc() {
   ipcMain.handle("telegram:bind:login", (_event, request: TelegramBindRequest) =>
     bindTelegramLogin(request),
   );
+  ipcMain.handle("telegram:allowlist:add", (_event, user: string) =>
+    mutateTelegramAllowlist("add", user),
+  );
+  ipcMain.handle("telegram:allowlist:remove", (_event, user: string) =>
+    mutateTelegramAllowlist("remove", user),
+  );
 
   ipcMain.handle("sessions:recent", listRecentSessions);
   ipcMain.handle("config:get", getSimpleClawConfig);
@@ -1131,16 +1575,33 @@ function setupIpc() {
 function setupAutoUpdater() {
   const { autoUpdater } = updater;
   autoUpdater.autoDownload = true;
-  autoUpdater.checkForUpdatesAndNotify();
+  autoUpdater.checkForUpdatesAndNotify().catch((err: unknown) => {
+    console.warn("[updater] failed to check for updates:", err);
+  });
 }
 
-app.on("window-all-closed", () => {
-  void shutdownApp("window-all-closed");
-});
+// Register app event handlers after electron is initialized
+initPromise.then(() => {
+  app.on("window-all-closed", () => {
+    void shutdownApp("window-all-closed");
+  });
 
-app.whenReady().then(async () => {
-  await ensureDefaultConfig();
-  setupIpc();
-  createWindow();
-  setupAutoUpdater();
+  app.whenReady().then(async () => {
+    await ensureDefaultConfig();
+    setupIpc();
+    createWindow();
+    setupAutoUpdater();
+    // Auto-start gateway for testing
+    if (process.env.SIMPLECLAW_AUTOSTART_GATEWAY === "1") {
+      setTimeout(() => {
+        void startGateway();
+      }, 2000);
+    }
+  }).catch((err: unknown) => {
+    console.error("[main] failed to initialize app:", err);
+    process.exit(1);
+  });
+}).catch((err: unknown) => {
+  console.error("[main] failed to initialize electron:", err);
+  process.exit(1);
 });
