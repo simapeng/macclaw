@@ -1,18 +1,28 @@
 appId: ai.macclaw.simpleclaw
 productName: SimpleClaw
 asar: true
+asarUnpack:
+  - resources/**
 files:
   - dist/main/**
   - dist/preload/**
   - dist/renderer/**
   - resources/**
+  - node_modules/**
+  - package.json
 mac:
   target:
     - dmg
     - zip
   category: public.app-category.productivity
+
+  # 代码签名配置
+  # 禁用自动签名，改用手动 codesign（更稳定）
+  sign: false
+
 publish:
   provider: generic
   url: https://macclaw.app/simpleclaw/
+
 directories:
   output: dist-pack
