@@ -13,6 +13,7 @@ const claudeTargetDir = path.join(resourcesDir, "claude");
 
 const openclawDist = path.join(repoRoot, "dist");
 const openclawMjs = path.join(repoRoot, "openclaw.mjs");
+const openclawNodeModules = path.join(repoRoot, "node_modules");
 const extensionsDir = path.join(repoRoot, "extensions");
 
 function exists(filePath: string): boolean {
@@ -31,11 +32,15 @@ async function ensureOpenClawResources() {
   if (!exists(openclawMjs)) {
     throw new Error("openclaw.mjs not found in repo root.");
   }
+  if (!exists(openclawNodeModules)) {
+    throw new Error("OpenClaw node_modules/ not found. Run `pnpm install` at repo root first.");
+  }
 
   await fs.rm(openclawTarget, { recursive: true, force: true });
   await fs.mkdir(openclawTarget, { recursive: true });
   await fs.copyFile(openclawMjs, path.join(openclawTarget, "openclaw.mjs"));
   await fs.cp(openclawDist, path.join(openclawTarget, "dist"), { recursive: true });
+  await fs.cp(openclawNodeModules, path.join(openclawTarget, "node_modules"), { recursive: true });
   if (exists(extensionsDir)) {
     await fs.cp(extensionsDir, path.join(openclawTarget, "extensions"), { recursive: true });
   }
