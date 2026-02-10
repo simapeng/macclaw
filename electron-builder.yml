@@ -2,8 +2,8 @@ appId: ai.macclaw.simpleclaw
 productName: SimpleClaw
 asar: true
 asarUnpack:
-  - resources/**
-  - node_modules/**  # Keep node_modules outside asar for faster access
+  - node_modules/**              # Keep root node_modules outside asar
+  - resources/**                 # Keep resources outside asar (includes resources/openclaw/node_modules)
 files:
   - dist/main/**
   - dist/preload/**
