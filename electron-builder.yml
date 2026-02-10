@@ -1,10 +1,6 @@
 appId: ai.macclaw.simpleclaw
 productName: SimpleClaw
-asar: true
-asarUnpack:
-  - node_modules/**                     # Keep root node_modules outside asar
-  - resources/**                        # Keep all resources outside asar
-  - resources/openclaw/node_modules/**  # Explicitly unpack Gateway dependencies
+asar: false                               # Disable asar for now to include all files
 files:
   - dist/main/**
   - dist/preload/**

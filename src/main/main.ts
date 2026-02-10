@@ -186,6 +186,13 @@ function getResourceRoot(): string {
     return unpackedPath;
   }
 
+  // Check for resources in app/ directory (when asar is disabled)
+  // Resources are at: /path/to/SimpleClaw.app/Contents/Resources/app/resources
+  const appResourcesPath = path.join(resourcesPath, "app", "resources");
+  if (fsSync.existsSync(appResourcesPath)) {
+    return appResourcesPath;
+  }
+
   return resourcesPath;
 }
 

@@ -14,7 +14,7 @@
     "build:main": "tsup --config tsup.main.config.ts",
     "build:resources": "tsx scripts/prepare-resources.ts",
     "build": "pnpm build:resources && pnpm build:main && pnpm build:renderer",
-    "dist": "pnpm build && electron-builder --config electron-builder.yml",
+    "dist": "pnpm build && electron-builder --config electron-builder.yml && tsx scripts/fix-packaging.ts",
     "lint": "eslint . --ext .ts,.tsx"
   },
   "dependencies": {
