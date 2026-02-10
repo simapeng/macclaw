@@ -3,6 +3,7 @@ productName: SimpleClaw
 asar: true
 asarUnpack:
   - resources/**
+  - node_modules/**  # Keep node_modules outside asar for faster access
 files:
   - dist/main/**
   - dist/preload/**
