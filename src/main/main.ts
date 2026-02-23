@@ -1931,10 +1931,11 @@ async function startGeminiOAuth(): Promise<GeminiOAuthResult> {
 
 // --- Google Antigravity OAuth (PKCE + localhost callback) ---
 
-const ANTIGRAVITY_CLIENT_ID = Buffer.from(
-  "REDACTED_ANTIGRAVITY_CLIENT_ID",
-  "base64",
-).toString();
+const ANTIGRAVITY_CLIENT_ID_ENV_KEYS = [
+  "SIMPLECLAW_ANTIGRAVITY_CLIENT_ID",
+  "OPENCLAW_ANTIGRAVITY_CLIENT_ID",
+  "GOOGLE_ANTIGRAVITY_CLIENT_ID",
+] as const;
 const ANTIGRAVITY_CLIENT_SECRET_ENV_KEYS = [
   "SIMPLECLAW_ANTIGRAVITY_CLIENT_SECRET",
   "OPENCLAW_ANTIGRAVITY_CLIENT_SECRET",
@@ -1956,6 +1957,16 @@ const ANTIGRAVITY_CODE_ASSIST_ENDPOINTS = [
   "https://daily-cloudcode-pa.sandbox.googleapis.com",
 ];
 
+function resolveAntigravityClientId(): string {
+  for (const key of ANTIGRAVITY_CLIENT_ID_ENV_KEYS) {
+    const value = process.env[key]?.trim();
+    if (value) return value;
+  }
+  throw new Error(
+    `Missing Antigravity OAuth client id. Set one of: ${ANTIGRAVITY_CLIENT_ID_ENV_KEYS.join(", ")}`,
+  );
+}
+
 function resolveAntigravityClientSecret(): string {
   for (const key of ANTIGRAVITY_CLIENT_SECRET_ENV_KEYS) {
     const value = process.env[key]?.trim();
@@ -1972,9 +1983,9 @@ function generateAntigravityPkce(): { verifier: string; challenge: string } {
   return { verifier, challenge };
 }
 
-function buildAntigravityAuthUrl(params: { challenge: string; state: string }): string {
+function buildAntigravityAuthUrl(params: { challenge: string; state: string; clientId: string }): string {
   const url = new URL(ANTIGRAVITY_AUTH_URL);
-  url.searchParams.set("client_id", ANTIGRAVITY_CLIENT_ID);
+  url.searchParams.set("client_id", params.clientId);
   url.searchParams.set("response_type", "code");
   url.searchParams.set("redirect_uri", ANTIGRAVITY_REDIRECT_URI);
   url.searchParams.set("scope", ANTIGRAVITY_SCOPES.join(" "));
@@ -2053,13 +2064,14 @@ async function startAntigravityCallbackServer(params: { timeoutMs: number }) {
 async function exchangeAntigravityCode(params: {
   code: string;
   verifier: string;
+  clientId: string;
   clientSecret: string;
 }): Promise<{ access: string; refresh: string; expires: number }> {
   const response = await fetch(ANTIGRAVITY_TOKEN_URL, {
     method: "POST",
     headers: { "Content-Type": "application/x-www-form-urlencoded" },
     body: new URLSearchParams({
-      client_id: ANTIGRAVITY_CLIENT_ID,
+      client_id: params.clientId,
       client_secret: params.clientSecret,
       code: params.code,
       grant_type: "authorization_code",
@@ -2154,10 +2166,11 @@ async function fetchAntigravityProjectId(accessToken: string): Promise<string> {
 
 async function startAntigravityOAuth(): Promise<AntigravityOAuthResult> {
   try {
+    const clientId = resolveAntigravityClientId();
     const clientSecret = resolveAntigravityClientSecret();
     const { verifier, challenge } = generateAntigravityPkce();
     const state = cryptoRandomBytes(16).toString("hex");
-    const authUrl = buildAntigravityAuthUrl({ challenge, state });
+    const authUrl = buildAntigravityAuthUrl({ challenge, state, clientId });
 
     // Start local callback server
     let callbackServer: Awaited<ReturnType<typeof startAntigravityCallbackServer>> | null = null;
@@ -2192,7 +2205,7 @@ async function startAntigravityOAuth(): Promise<AntigravityOAuthResult> {
 
     // Exchange code for tokens
     pushLog("[antigravity] exchanging code for tokens...");
-    const tokens = await exchangeAntigravityCode({ code, verifier, clientSecret });
+    const tokens = await exchangeAntigravityCode({ code, verifier, clientId, clientSecret });
     const email = await fetchAntigravityUserEmail(tokens.access);
     const projectId = await fetchAntigravityProjectId(tokens.access);
 
