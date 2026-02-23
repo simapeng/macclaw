@@ -1,0 +1,1 @@
+{"root":["./src/renderer/app.tsx","./src/renderer/main.tsx","./src/renderer/components/telegramsetupwizard.tsx","./src/shared/ipc.ts"],"errors":true,"version":"5.9.3"}

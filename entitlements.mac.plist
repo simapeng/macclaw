@@ -2,59 +2,34 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
-  <!-- 启用应用沙箱 -->
+  <!-- Enable App Sandbox. -->
   <key>com.apple.security.app-sandbox</key>
   <true/>
 
-  <!-- 调试：允许 DYLD 环境变量（开发模式需要） -->
+  <!-- Keep Node runtime compatible under sandbox. -->
   <key>com.apple.security.cs.allow-dyld-environment-variables</key>
   <true/>
-
-  <!-- 允许无符号可执行内存（node-pty 和子进程需要） -->
   <key>com.apple.security.cs.allow-unsigned-executable-memory</key>
   <true/>
-
-  <!-- 允许 JIT 编译（Node.js 需要） -->
   <key>com.apple.security.cs.allow-jit</key>
   <true/>
 
-  <!-- 网络访问（Gateway HTTP API 通信） -->
+  <!-- Network access for gateway API and channel integrations. -->
   <key>com.apple.security.network.client</key>
   <true/>
   <key>com.apple.security.network.server</key>
   <true/>
-
-  <!-- 允许本地网络（可选，用于局域网通信） -->
   <key>com.apple.security.network.local</key>
   <true/>
 
-  <!-- 文件系统访问：仅限应用私有目录 (安全加固) -->
-  <!-- ❌ 已删除: com.apple.security.files.user-selected.read-write -->
-  <!-- 理由: 禁止应用访问用户选择的任意文件 -->
-
-  <!-- 允许访问 Application Support 下的私有目录 -->
-  <key>com.apple.security.files.home-relative-path.read-write</key>
-  <array>
-    <string>Library/Application Support/SimpleClaw/**</string>
-  </array>
-
-  <!-- 允许系统浏览器打开链接（OAuth 登录需要） -->
+  <!-- Allow opening external browser for OAuth login. -->
   <key>com.apple.security.automation.apple-events</key>
   <true/>
 
-  <!-- ❌ 已删除: com.apple.security.files.downloads.read-write -->
-  <!-- 理由: 禁止应用访问用户的 Downloads 目录 -->
-
-  <!-- Mach port rendezvous（Electron IPC 需要） -->
+  <!-- Electron IPC requirement. -->
   <key>com.apple.security.mach-lookup.global-name</key>
   <array>
     <string>com.apple.system.notification_center</string>
-  </array>
-
-  <!-- 允许 Electron Helper 进程通信 -->
-  <key>com.apple.security.application-groups</key>
-  <array>
-    <string>ai.macclaw.simpleclaw</string>
   </array>
 </dict>
 </plist>

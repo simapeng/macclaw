@@ -1,0 +1,1 @@
+{"root":["./src/main/main.ts","./src/preload/preload.ts","./src/shared/ipc.ts","./scripts/fix-packaging.ts","./scripts/prepare-resources.ts"],"errors":true,"version":"5.9.3"}

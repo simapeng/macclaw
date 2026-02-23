@@ -1,6 +1,8 @@
 appId: ai.macclaw.simpleclaw
-productName: SimpleClaw
+productName: MacClaw
 asar: false                               # Disable asar for now to include all files
+npmRebuild: false                         # Avoid scanning parent workspace node_modules during @electron/rebuild
+afterPack: scripts/after-pack.cjs
 files:
   - dist/main/**
   - dist/preload/**
@@ -8,11 +10,19 @@ files:
   - resources/**
   - node_modules/**
   - package.json
+protocols:
+  - name: MacClaw
+    schemes:
+      - simpleclaw
+
 mac:
+  # Default app icon fallback (can be overridden via -c.mac.icon=...).
+  icon: claw.png
   target:
     - dmg
     - zip
   category: public.app-category.productivity
+  identity: null
 
   # 代码签名配置
   # 禁用自动签名，改用手动 codesign（更稳定）

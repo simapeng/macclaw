@@ -25,6 +25,16 @@ function exists(filePath: string): boolean {
   }
 }
 
+async function rmRecursiveWithRetry(targetPath: string) {
+  await fs.rm(targetPath, {
+    recursive: true,
+    force: true,
+    // macOS can intermittently raise ENOTEMPTY/EBUSY while deleting large pnpm trees.
+    maxRetries: 8,
+    retryDelay: 200
+  });
+}
+
 async function ensureOpenClawResources() {
   if (!exists(openclawDist)) {
     throw new Error("OpenClaw dist/ not found. Run `pnpm build` at repo root first.");
@@ -36,13 +46,31 @@ async function ensureOpenClawResources() {
     throw new Error("OpenClaw node_modules/ not found. Run `pnpm install` at repo root first.");
   }
 
-  await fs.rm(openclawTarget, { recursive: true, force: true });
+  await rmRecursiveWithRetry(openclawTarget);
   await fs.mkdir(openclawTarget, { recursive: true });
   await fs.copyFile(openclawMjs, path.join(openclawTarget, "openclaw.mjs"));
-  await fs.cp(openclawDist, path.join(openclawTarget, "dist"), { recursive: true });
-  await fs.cp(openclawNodeModules, path.join(openclawTarget, "node_modules"), { recursive: true });
+  await fs.cp(openclawDist, path.join(openclawTarget, "dist"), { recursive: true, verbatimSymlinks: true });
+  await fs.cp(openclawNodeModules, path.join(openclawTarget, "node_modules"), {
+    recursive: true,
+    verbatimSymlinks: true
+  });
   if (exists(extensionsDir)) {
-    await fs.cp(extensionsDir, path.join(openclawTarget, "extensions"), { recursive: true });
+    await fs.cp(extensionsDir, path.join(openclawTarget, "extensions"), { recursive: true, verbatimSymlinks: true });
+  }
+
+  // Copy bundled skills directory
+  const skillsSource = path.join(repoRoot, "skills");
+  const skillsTarget = path.join(openclawTarget, "skills");
+  if (exists(skillsSource)) {
+    await fs.cp(skillsSource, skillsTarget, { recursive: true, verbatimSymlinks: true });
+  }
+
+  // Copy workspace templates
+  const templatesSource = path.join(repoRoot, "docs", "reference", "templates");
+  const templatesTarget = path.join(openclawTarget, "docs", "reference", "templates");
+  if (exists(templatesSource)) {
+    await fs.mkdir(path.dirname(templatesTarget), { recursive: true });
+    await fs.cp(templatesSource, templatesTarget, { recursive: true, verbatimSymlinks: true });
   }
 }
 

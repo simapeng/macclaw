@@ -1,16 +1,21 @@
 import React, { useEffect, useMemo, useState } from "react";
-import type { TelegramBindRequest, TelegramBindResult } from "../../shared/ipc";
+import type {
+  TelegramBindRequest,
+  TelegramBindResult,
+  TelegramCaptureIdRequest,
+  TelegramCaptureIdResult,
+} from "../../shared/ipc";
 
 const TELEGRAM_BOT_FATHER_URL = "https://t.me/BotFather";
+const CAPTURE_ID_WAIT_SECONDS = 60;
 
 type TelegramSetupWizardProps = {
   initialToken?: string;
   initialAllowFrom?: string;
   onBind: (request: TelegramBindRequest) => Promise<TelegramBindResult>;
+  onCaptureUserId: (request: TelegramCaptureIdRequest) => Promise<TelegramCaptureIdResult>;
   onConfigured?: () => void;
 };
-
-const TELEGRAM_STEPS = ["Open BotFather", "Create your bot", "Bind in SimpleClaw"] as const;
 
 function parseAllowFromInput(value: string): string[] {
   return value
@@ -19,14 +24,41 @@ function parseAllowFromInput(value: string): string[] {
     .filter(Boolean);
 }
 
+function normalizeTelegramAllowEntry(value: string): string {
+  return value.replace(/^(telegram|tg):/i, "").trim();
+}
+
+function isNumericTelegramUserId(value: string): boolean {
+  return /^\d+$/.test(value);
+}
+
+function normalizeTelegramUsername(value: string): string | null {
+  const normalized = normalizeTelegramAllowEntry(value);
+  if (!normalized || normalized === "*" || isNumericTelegramUserId(normalized)) {
+    return null;
+  }
+  const username = normalized.startsWith("@") ? normalized : `@${normalized}`;
+  const body = username.slice(1);
+  if (!/^[A-Za-z][A-Za-z0-9_]{4,31}$/.test(body)) {
+    return null;
+  }
+  return username;
+}
+
+function dedupeAllowFrom(entries: string[]): string[] {
+  return [...new Map(entries.map((entry) => [entry.toLowerCase(), entry])).values()];
+}
+
 export function TelegramSetupWizard(props: TelegramSetupWizardProps) {
-  const [stepIndex, setStepIndex] = useState(0);
   const [botToken, setBotToken] = useState(props.initialToken ?? "");
   const [allowFrom, setAllowFrom] = useState(props.initialAllowFrom ?? "");
   const [busy, setBusy] = useState(false);
   const [status, setStatus] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [botUsername, setBotUsername] = useState<string | null>(null);
+  const [captureBusy, setCaptureBusy] = useState(false);
+  const [captureCountdown, setCaptureCountdown] = useState(0);
+  const [captureStatus, setCaptureStatus] = useState<string | null>(null);
 
   useEffect(() => {
     if (!botToken && props.initialToken) {
@@ -40,9 +72,40 @@ export function TelegramSetupWizard(props: TelegramSetupWizardProps) {
     }
   }, [props.initialAllowFrom, allowFrom]);
 
+  const allowFromEntries = useMemo(() => parseAllowFromInput(allowFrom), [allowFrom]);
+
+  const pendingUsernames = useMemo(
+    () =>
+      [
+        ...new Map(
+          allowFromEntries
+            .map((entry) => normalizeTelegramUsername(entry))
+            .filter((entry): entry is string => Boolean(entry))
+            .map((username) => [username.toLowerCase(), username]),
+        ).values(),
+      ],
+    [allowFromEntries],
+  );
+
+  const invalidEntries = useMemo(
+    () =>
+      allowFromEntries.filter((entry) => {
+        const normalized = normalizeTelegramAllowEntry(entry);
+        if (!normalized || normalized === "*" || isNumericTelegramUserId(normalized)) {
+          return false;
+        }
+        return !normalizeTelegramUsername(normalized);
+      }),
+    [allowFromEntries],
+  );
+
   const canSubmit = useMemo(
-    () => botToken.trim().length > 0 && parseAllowFromInput(allowFrom).length > 0,
-    [botToken, allowFrom]
+    () =>
+      botToken.trim().length > 0 &&
+      allowFromEntries.length > 0 &&
+      pendingUsernames.length === 0 &&
+      invalidEntries.length === 0,
+    [botToken, allowFromEntries, pendingUsernames, invalidEntries],
   );
 
   const handleOpenBotFather = async () => {
@@ -57,10 +120,11 @@ export function TelegramSetupWizard(props: TelegramSetupWizardProps) {
   const handleBind = async () => {
     setStatus(null);
     setError(null);
+    setCaptureStatus(null);
     setBusy(true);
     const result = await props.onBind({
       botToken,
-      allowFrom: parseAllowFromInput(allowFrom)
+      allowFrom: allowFromEntries,
     });
     setBusy(false);
 
@@ -82,103 +146,148 @@ export function TelegramSetupWizard(props: TelegramSetupWizardProps) {
     }
   };
 
+  const handleCaptureUserId = async () => {
+    setStatus(null);
+    setError(null);
+    setCaptureStatus(null);
+
+    const token = botToken.trim();
+    if (!token) {
+      setError("Please enter bot token first.");
+      return;
+    }
+    if (pendingUsernames.length === 0) {
+      setCaptureStatus("No @username entries to convert.");
+      return;
+    }
+
+    setCaptureBusy(true);
+    setCaptureCountdown(CAPTURE_ID_WAIT_SECONDS);
+    setCaptureStatus(
+      `Waiting for fresh messages from: ${pendingUsernames.join(", ")}.`,
+    );
+
+    const countdownTimer = window.setInterval(() => {
+      setCaptureCountdown((current) => (current > 0 ? current - 1 : 0));
+    }, 1000);
+
+    try {
+      const result = await props.onCaptureUserId({
+        botToken: token,
+        allowFrom: allowFromEntries,
+        waitSeconds: CAPTURE_ID_WAIT_SECONDS,
+      });
+
+      if (result.allowFrom?.length) {
+        setAllowFrom(dedupeAllowFrom(result.allowFrom).join(", "));
+      }
+
+      if (!result.ok) {
+        setError(result.error ?? "Failed to convert Telegram usernames to numeric IDs.");
+        if (result.unresolved?.length) {
+          setCaptureStatus(`Still pending: ${result.unresolved.join(", ")}`);
+        }
+        return;
+      }
+
+      setCaptureStatus(result.status ?? "All usernames converted to numeric IDs.");
+    } catch (captureError) {
+      setError(String(captureError));
+    } finally {
+      window.clearInterval(countdownTimer);
+      setCaptureCountdown(0);
+      setCaptureBusy(false);
+    }
+  };
+
   return (
-    <div className="telegram-setup-wizard">
-      <h2 className="wizard-title">Connect Telegram</h2>
-      <p className="wizard-subtitle">A simple guided setup for non-technical users.</p>
+    <div className="telegram-setup-wizard telegram-setup-simple">
+      <h2 className="wizard-title">Bind Telegram</h2>
+      <p className="wizard-subtitle">
+        Authorization uses numeric Telegram User IDs. If you enter <code>@username</code>, we can convert it automatically.
+      </p>
 
-      <div className="telegram-step-indicator" role="list" aria-label="Telegram setup steps">
-        {TELEGRAM_STEPS.map((step, index) => (
-          <div
-            key={step}
-            role="listitem"
-            className={`telegram-step-chip ${index === stepIndex ? "active" : index < stepIndex ? "done" : ""}`}
-          >
-            <span className="telegram-step-chip-index">{index + 1}</span>
-            <span>{step}</span>
-          </div>
-        ))}
-      </div>
-
-      <div className="telegram-step-panel">
-        {stepIndex === 0 && (
-          <>
-            <h3>Step 1. Open BotFather</h3>
-            <p>
-              Click the button below. We will open BotFather in your system browser so you can continue there.
-            </p>
-            <button className="wizard-button secondary" onClick={handleOpenBotFather}>
-              Open BotFather ↗
-            </button>
-            <p className="wizard-hint">If Telegram is not logged in yet, sign in first.</p>
-          </>
-        )}
-
-        {stepIndex === 1 && (
-          <>
-            <h3>Step 2. Create a bot and copy token</h3>
-            <p>Inside BotFather:</p>
-            <ol className="telegram-instruction-list">
-              <li>Send <code>/newbot</code> and follow the naming prompts.</li>
-              <li>Copy the bot token BotFather sends to you.</li>
-              <li>If you already have a bot, use <code>/token</code> to get a fresh token.</li>
-            </ol>
-            <p className="wizard-hint">You will paste the token in the next step.</p>
-          </>
-        )}
-
-        {stepIndex === 2 && (
-          <>
-            <h3>Step 3. Save Telegram in SimpleClaw</h3>
-            <p>Paste your bot token and who is allowed to message your bot.</p>
-
-            <div className="field telegram-field">
-              <label htmlFor="telegram-token">Bot token</label>
-              <input
-                id="telegram-token"
-                value={botToken}
-                onChange={(event) => setBotToken(event.target.value)}
-                placeholder="123456:ABCDEF..."
-                className="wizard-input"
-              />
-            </div>
-
-            <div className="field telegram-field">
-              <label htmlFor="telegram-allow-from">Allowed users</label>
-              <input
-                id="telegram-allow-from"
-                value={allowFrom}
-                onChange={(event) => setAllowFrom(event.target.value)}
-                placeholder="@username, 123456789"
-                className="wizard-input"
-              />
-              <p className="wizard-hint">Use comma or new line. Example: <code>@alice, @bob</code>.</p>
-            </div>
-
-            <button className="wizard-button primary" onClick={handleBind} disabled={busy || !canSubmit}>
-              {busy ? "Verifying Telegram..." : "Save Telegram Binding"}
-            </button>
-
-            {botUsername && <p className="wizard-hint">Verified bot: {botUsername}</p>}
-          </>
-        )}
-      </div>
-
-      <div className="telegram-step-actions">
-        <button
-          className="wizard-button secondary"
-          onClick={() => setStepIndex((current) => Math.max(0, current - 1))}
-          disabled={stepIndex === 0 || busy}
-        >
-          Back
+      <div className="telegram-quick-actions">
+        <button className="wizard-button secondary" onClick={handleOpenBotFather}>
+          Open BotFather ↗
         </button>
+        <p className="wizard-hint">Need a token? Use <code>/newbot</code> or <code>/token</code> in BotFather.</p>
+      </div>
+
+      <div className="telegram-step-panel telegram-simple-panel">
+        <div className="field telegram-field">
+          <label htmlFor="telegram-token">Bot token</label>
+          <input
+            id="telegram-token"
+            value={botToken}
+            onChange={(event) => setBotToken(event.target.value)}
+            placeholder="123456:ABCDEF..."
+            className="wizard-input"
+          />
+        </div>
+
+        <div className="field telegram-field">
+          <label htmlFor="telegram-allow-from">Allowed users (Telegram User ID)</label>
+          <textarea
+            id="telegram-allow-from"
+            value={allowFrom}
+            onChange={(event) => setAllowFrom(event.target.value)}
+            placeholder="@username, 123456789"
+            className="wizard-input telegram-allow-input"
+            rows={3}
+          />
+          <p className="wizard-hint">
+            Supports <code>@username</code> or numeric ID input; final saved values are numeric IDs.
+          </p>
+        </div>
+
+        {invalidEntries.length > 0 && (
+          <p className="error-text">
+            Invalid entries: {invalidEntries.join(", ")}. Use @username or numeric ID.
+          </p>
+        )}
+
+        {pendingUsernames.length > 0 ? (
+          <div className="telegram-convert-panel">
+            <p className="telegram-convert-title">Convert usernames to Telegram User IDs</p>
+            <p className="wizard-hint">
+              Pending: <code>{pendingUsernames.join(", ")}</code>
+            </p>
+            <p className="wizard-hint">
+              Click start, then ask those users to send a fresh private message to your bot within {CAPTURE_ID_WAIT_SECONDS} seconds.
+            </p>
+            <button
+              className="wizard-button secondary"
+              onClick={handleCaptureUserId}
+              disabled={busy || captureBusy || !botToken.trim()}
+            >
+              {captureBusy ? `Waiting... ${captureCountdown}s` : `Start ${CAPTURE_ID_WAIT_SECONDS}s Auto Convert`}
+            </button>
+            {captureStatus && <p className="wizard-hint">{captureStatus}</p>}
+          </div>
+        ) : (
+          <p className="wizard-hint telegram-ready-hint">
+            {allowFromEntries.length > 0
+              ? "All entries are numeric Telegram User IDs and ready to save."
+              : "Add at least one allowed Telegram user."}
+          </p>
+        )}
+
         <button
           className="wizard-button primary"
-          onClick={() => setStepIndex((current) => Math.min(TELEGRAM_STEPS.length - 1, current + 1))}
-          disabled={stepIndex === TELEGRAM_STEPS.length - 1 || busy}
+          onClick={handleBind}
+          disabled={busy || captureBusy || !canSubmit}
         >
-          Next
+          {busy
+            ? "Verifying Telegram..."
+            : pendingUsernames.length > 0
+              ? "Convert usernames to IDs first"
+              : invalidEntries.length > 0
+                ? "Fix invalid users first"
+                : "Save Telegram Binding"}
         </button>
+
+        {botUsername && <p className="wizard-hint">Verified bot: {botUsername}</p>}
       </div>
 
       {status && <p className="success-text">{status}</p>}

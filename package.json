@@ -14,8 +14,13 @@
     "build:main": "tsup --config tsup.main.config.ts",
     "build:resources": "tsx scripts/prepare-resources.ts",
     "build": "pnpm build:resources && pnpm build:main && pnpm build:renderer",
-    "dist": "pnpm build && electron-builder --config electron-builder.yml && tsx scripts/fix-packaging.ts",
-    "lint": "eslint . --ext .ts,.tsx"
+    "dist:unsigned": "pnpm build && CSC_IDENTITY_AUTO_DISCOVERY=false electron-builder --config electron-builder.yml",
+    "dist:app": "pnpm dist:unsigned && SIMPLECLAW_NOTARIZE=${SIMPLECLAW_NOTARIZE:-1} bash scripts/sign-app.sh",
+    "dist:dmg": "SIMPLECLAW_NOTARIZE=${SIMPLECLAW_NOTARIZE:-1} bash scripts/package-dmg.sh",
+    "dist": "pnpm dist:unsigned && SIMPLECLAW_NOTARIZE=${SIMPLECLAW_NOTARIZE:-1} bash scripts/sign-and-package.sh",
+    "dist:notarized": "SIMPLECLAW_NOTARIZE=1 pnpm dist",
+    "lint": "eslint . --ext .ts,.tsx",
+    "release:check": "bash scripts/release-check.sh"
   },
   "dependencies": {
     "@lydell/node-pty": "1.2.0-beta.3",
