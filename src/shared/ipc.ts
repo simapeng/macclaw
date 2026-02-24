@@ -35,11 +35,6 @@ export type GeminiOAuthResult = {
   error?: string;
 };
 
-export type AntigravityOAuthResult = {
-  ok: boolean;
-  error?: string;
-};
-
 export type ModelApiKeyProviderId = string;
 
 export type ModelApiKeyProviderOption = {
@@ -302,7 +297,6 @@ export type SimpleClawApi = {
     claudeSubmitToken: (token: string) => Promise<ClaudeTokenResult>;
     codexStart: () => Promise<CodexOAuthResult>;
     geminiStart: () => Promise<GeminiOAuthResult>;
-    antigravityStart: () => Promise<AntigravityOAuthResult>;
     codexSubmit: (input: string) => Promise<void>;
     listModelApiKeyProviders: () => Promise<ModelApiKeyProviderOption[]>;
     setModelApiKey: (request: SetModelApiKeyRequest) => Promise<SetModelApiKeyResult>;

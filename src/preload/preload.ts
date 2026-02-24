@@ -14,7 +14,6 @@ const api: SimpleClawApi = {
     claudeSubmitToken: (token) => ipcRenderer.invoke("auth:claude:submit", token),
     codexStart: () => ipcRenderer.invoke("auth:codex:start"),
     geminiStart: () => ipcRenderer.invoke("auth:gemini:start"),
-    antigravityStart: () => ipcRenderer.invoke("auth:antigravity:start"),
     codexSubmit: (input) => ipcRenderer.invoke("auth:codex:submit", input),
     listModelApiKeyProviders: () => ipcRenderer.invoke("auth:modelApiKey:providers"),
     setModelApiKey: (request) => ipcRenderer.invoke("auth:modelApiKey:set", request),

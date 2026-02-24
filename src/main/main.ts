@@ -1,8 +1,6 @@
-import { createHash, randomBytes as cryptoRandomBytes } from "node:crypto";
 import crypto from "node:crypto";
 import fs from "node:fs/promises";
 import fsSync from "node:fs";
-import { createServer as createHttpServer } from "node:http";
 import net from "node:net";
 import os from "node:os";
 import path from "node:path";
@@ -10,7 +8,6 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import type { IPty } from "@lydell/node-pty";
 import { spawn } from "node:child_process";
 import type {
-  AntigravityOAuthResult,
   AuthProfileSummary,
   BrowserControlStatus,
   BrowserDetectResult,
@@ -53,6 +50,29 @@ import type {
 // Define __dirname and __filename for ESM
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
+
+// Load .env.local into process.env if it exists (for dev/local overrides)
+try {
+  const envPath = path.join(__dirname, "../..", ".env.local");
+  if (fsSync.existsSync(envPath)) {
+    const content = fsSync.readFileSync(envPath, "utf-8");
+    for (const line of content.split("\n")) {
+      const trimmed = line.trim();
+      if (!trimmed || trimmed.startsWith("#")) continue;
+      const eqIdx = trimmed.indexOf("=");
+      if (eqIdx > 0) {
+        const key = trimmed.slice(0, eqIdx).trim();
+        let value = trimmed.slice(eqIdx + 1).trim();
+        if (value.startsWith('"') && value.endsWith('"')) value = value.slice(1, -1);
+        else if (value.startsWith("'") && value.endsWith("'")) value = value.slice(1, -1);
+        process.env[key] = value;
+      }
+    }
+    console.log("[config] Loaded .env.local");
+  }
+} catch (e) {
+  console.error("[config] Failed to load .env.local:", e);
+}
 
 // Access electron modules
 let app: any, BrowserWindow: any, ipcMain: any, shell: any, dialog: any, updater: any;
@@ -134,7 +154,7 @@ const MODEL_API_KEY_PROVIDER_REGISTRY: Record<ModelApiKeyProviderId, ModelApiKey
     description: "Use your Anthropic API key for Claude models",
     envVar: "ANTHROPIC_API_KEY",
     profileId: "anthropic:default",
-    defaultModel: "anthropic/claude-4-5-sonnet",
+    defaultModel: "anthropic/claude-sonnet-4-6",
   },
   openai: {
     id: "openai",
@@ -347,6 +367,16 @@ const MODEL_API_KEY_PROVIDER_REGISTRY: Record<ModelApiKeyProviderId, ModelApiKey
   },
 };
 
+const SUBSCRIPTION_PRIMARY_MODELS = {
+  claude: "anthropic/claude-sonnet-4-6",
+  chatgpt: "openai-codex/gpt-5.3-codex",
+  gemini: "google-gemini-cli/gemini-3-pro-preview",
+} as const;
+
+const LEGACY_PRIMARY_MODEL_REWRITES: Record<string, string> = {
+  "google-gemini-cli/gemini-3.1-pro": SUBSCRIPTION_PRIMARY_MODELS.gemini,
+};
+
 const ANTHROPIC_FALLBACK_MODEL_REFS = new Set([
   "anthropic/claude-opus-4-6",
   "anthropic/claude-opus-4-5",
@@ -354,11 +384,10 @@ const ANTHROPIC_FALLBACK_MODEL_REFS = new Set([
 ]);
 
 const SMART_DEFAULT_MODEL_PREFERENCES: Array<{ profileIds: string[]; model: string }> = [
-  { profileIds: ["openai-codex:default"], model: "openai-codex/gpt-5.2" },
+  { profileIds: ["openai-codex:default"], model: SUBSCRIPTION_PRIMARY_MODELS.chatgpt },
   { profileIds: ["openai:default"], model: "openai/gpt-5.1-codex" },
-  { profileIds: ["anthropic:default"], model: "anthropic/claude-4-5-sonnet" },
+  { profileIds: ["anthropic:default"], model: SUBSCRIPTION_PRIMARY_MODELS.claude },
   { profileIds: ["google:default", "google-aistudio:default"], model: "google/gemini-3-pro-preview" },
-  { profileIds: ["google-antigravity:default"], model: "google-antigravity/gemini-3-pro-preview" },
   { profileIds: ["xai:default"], model: "xai/grok-4" },
   { profileIds: ["openrouter:default"], model: "openrouter/auto" },
   { profileIds: ["litellm:default"], model: "litellm/claude-opus-4-6" },
@@ -1254,29 +1283,41 @@ async function ensureDefaultConfig() {
     const defaults = (agents.defaults ?? {}) as Record<string, unknown>;
     const model = (defaults.model ?? {}) as Record<string, unknown>;
     const primaryModel = typeof model.primary === "string" ? model.primary : "";
+    const normalizedPrimaryModel = LEGACY_PRIMARY_MODEL_REWRITES[primaryModel];
+    if (normalizedPrimaryModel && normalizedPrimaryModel !== primaryModel) {
+      model.primary = normalizedPrimaryModel;
+      defaults.model = model;
+      agents.defaults = defaults;
+      next.agents = agents;
+      changed = true;
+      console.log(
+        `[smart-defaults] Normalized legacy primary model from ${primaryModel} to ${normalizedPrimaryModel}`,
+      );
+    }
+    const effectivePrimaryModel = normalizedPrimaryModel ?? primaryModel;
     
     // Prefer a profile-backed model when no primary is set, or when still on old Anthropic fallback defaults.
-    if (shouldReplacePrimaryModelWithSmartDefault(primaryModel)) {
+    if (shouldReplacePrimaryModelWithSmartDefault(effectivePrimaryModel)) {
       const smartModel = resolveSmartDefaultPrimaryModel((current as any)?.auth?.profiles);
-      if (smartModel && smartModel !== primaryModel) {
+      if (smartModel && smartModel !== effectivePrimaryModel) {
         model.primary = smartModel;
         defaults.model = model;
         agents.defaults = defaults;
         next.agents = agents;
         changed = true;
-        if (primaryModel) {
-          console.log(`[smart-defaults] Migrated existing config from ${primaryModel} to ${smartModel}`);
+        if (effectivePrimaryModel) {
+          console.log(`[smart-defaults] Migrated existing config from ${effectivePrimaryModel} to ${smartModel}`);
         } else {
           console.log(`[smart-defaults] Set primary model to ${smartModel} from active auth profile`);
         }
-      } else if (!smartModel && ANTHROPIC_FALLBACK_MODEL_REFS.has(primaryModel)) {
+      } else if (!smartModel && ANTHROPIC_FALLBACK_MODEL_REFS.has(effectivePrimaryModel)) {
         // If they have no valid credentials, drop the hardcoded invalid model entirely
         delete model.primary;
         defaults.model = model;
         agents.defaults = defaults;
         next.agents = agents;
         changed = true;
-        console.log(`[smart-defaults] Removed invalid hardcoded model ${primaryModel} since no active profile was found`);
+        console.log(`[smart-defaults] Removed invalid hardcoded model ${effectivePrimaryModel} since no active profile was found`);
       }
     }
 
@@ -1783,6 +1824,7 @@ async function updateAuthConfig(
   provider: string,
   mode: "token" | "oauth" | "api_key",
   preferredModel?: string,
+  options?: { forcePrimaryModel?: boolean },
 ) {
   const config = await readConfig();
   const auth = (config.auth ?? {}) as Record<string, unknown>;
@@ -1796,10 +1838,19 @@ async function updateAuthConfig(
   const defaults = (agents.defaults ?? {}) as Record<string, unknown>;
   const model = (defaults.model ?? {}) as Record<string, unknown>;
   const currentPrimary = typeof model.primary === "string" ? model.primary : "";
+  const forcePrimaryModel = options?.forcePrimaryModel === true;
 
-  // If the user's current model is a hardcoded default that they don't have credentials for, update it
-  if (shouldReplacePrimaryModelWithSmartDefault(currentPrimary)) {
-    const smartModel = preferredModel ?? resolveSmartDefaultPrimaryModel(profiles);
+  // Subscription login should always pin a concrete default model for this app.
+  if (preferredModel && (forcePrimaryModel || shouldReplacePrimaryModelWithSmartDefault(currentPrimary))) {
+    if (preferredModel !== currentPrimary) {
+      model.primary = preferredModel;
+      defaults.model = model;
+      agents.defaults = defaults;
+      config.agents = agents;
+      console.log(`[smart-defaults] Updated primary model to ${preferredModel} after authenticating ${provider}`);
+    }
+  } else if (shouldReplacePrimaryModelWithSmartDefault(currentPrimary)) {
+    const smartModel = resolveSmartDefaultPrimaryModel(profiles);
     if (smartModel && smartModel !== currentPrimary) {
       model.primary = smartModel;
       defaults.model = model;
@@ -1822,7 +1873,9 @@ async function submitClaudeToken(token: string) {
     provider: "anthropic",
     token: normalizedToken
   });
-  await updateAuthConfig(profileId, "anthropic", "token");
+  await updateAuthConfig(profileId, "anthropic", "token", SUBSCRIPTION_PRIMARY_MODELS.claude, {
+    forcePrimaryModel: true,
+  });
   return { ok: true };
 }
 
@@ -1888,7 +1941,9 @@ async function startCodexOAuth(): Promise<CodexOAuthResult> {
       provider: "openai-codex",
       ...creds
     });
-    await updateAuthConfig(profileId, "openai-codex", "oauth");
+    await updateAuthConfig(profileId, "openai-codex", "oauth", SUBSCRIPTION_PRIMARY_MODELS.chatgpt, {
+      forcePrimaryModel: true,
+    });
     codexInputResolver = null;
     codexInputRejecter = null;
     return { ok: true };
@@ -1922,311 +1977,11 @@ async function startGeminiOAuth(): Promise<GeminiOAuthResult> {
       email: typeof creds.email === "string" ? creds.email : undefined,
       projectId: typeof creds.projectId === "string" ? creds.projectId : undefined
     });
-    await updateAuthConfig(profileId, "google-gemini-cli", "oauth");
+    await updateAuthConfig(profileId, "google-gemini-cli", "oauth", SUBSCRIPTION_PRIMARY_MODELS.gemini, {
+      forcePrimaryModel: true,
+    });
     return { ok: true };
   } catch (err) {
-    return { ok: false, error: String(err) };
-  }
-}
-
-// --- Google Antigravity OAuth (PKCE + localhost callback) ---
-
-const ANTIGRAVITY_CLIENT_ID_ENV_KEYS = [
-  "SIMPLECLAW_ANTIGRAVITY_CLIENT_ID",
-  "OPENCLAW_ANTIGRAVITY_CLIENT_ID",
-  "GOOGLE_ANTIGRAVITY_CLIENT_ID",
-] as const;
-const ANTIGRAVITY_CLIENT_SECRET_ENV_KEYS = [
-  "SIMPLECLAW_ANTIGRAVITY_CLIENT_SECRET",
-  "OPENCLAW_ANTIGRAVITY_CLIENT_SECRET",
-  "GOOGLE_ANTIGRAVITY_CLIENT_SECRET",
-] as const;
-const ANTIGRAVITY_REDIRECT_URI = "http://localhost:51121/oauth-callback";
-const ANTIGRAVITY_AUTH_URL = "https://accounts.google.com/o/oauth2/v2/auth";
-const ANTIGRAVITY_TOKEN_URL = "https://oauth2.googleapis.com/token";
-const ANTIGRAVITY_DEFAULT_PROJECT_ID = "rising-fact-p41fc";
-const ANTIGRAVITY_SCOPES = [
-  "https://www.googleapis.com/auth/cloud-platform",
-  "https://www.googleapis.com/auth/userinfo.email",
-  "https://www.googleapis.com/auth/userinfo.profile",
-  "https://www.googleapis.com/auth/cclog",
-  "https://www.googleapis.com/auth/experimentsandconfigs",
-];
-const ANTIGRAVITY_CODE_ASSIST_ENDPOINTS = [
-  "https://cloudcode-pa.googleapis.com",
-  "https://daily-cloudcode-pa.sandbox.googleapis.com",
-];
-
-function resolveAntigravityClientId(): string {
-  for (const key of ANTIGRAVITY_CLIENT_ID_ENV_KEYS) {
-    const value = process.env[key]?.trim();
-    if (value) return value;
-  }
-  throw new Error(
-    `Missing Antigravity OAuth client id. Set one of: ${ANTIGRAVITY_CLIENT_ID_ENV_KEYS.join(", ")}`,
-  );
-}
-
-function resolveAntigravityClientSecret(): string {
-  for (const key of ANTIGRAVITY_CLIENT_SECRET_ENV_KEYS) {
-    const value = process.env[key]?.trim();
-    if (value) return value;
-  }
-  throw new Error(
-    `Missing Antigravity OAuth client secret. Set one of: ${ANTIGRAVITY_CLIENT_SECRET_ENV_KEYS.join(", ")}`,
-  );
-}
-
-function generateAntigravityPkce(): { verifier: string; challenge: string } {
-  const verifier = cryptoRandomBytes(32).toString("hex");
-  const challenge = createHash("sha256").update(verifier).digest("base64url");
-  return { verifier, challenge };
-}
-
-function buildAntigravityAuthUrl(params: { challenge: string; state: string; clientId: string }): string {
-  const url = new URL(ANTIGRAVITY_AUTH_URL);
-  url.searchParams.set("client_id", params.clientId);
-  url.searchParams.set("response_type", "code");
-  url.searchParams.set("redirect_uri", ANTIGRAVITY_REDIRECT_URI);
-  url.searchParams.set("scope", ANTIGRAVITY_SCOPES.join(" "));
-  url.searchParams.set("code_challenge", params.challenge);
-  url.searchParams.set("code_challenge_method", "S256");
-  url.searchParams.set("state", params.state);
-  url.searchParams.set("access_type", "offline");
-  url.searchParams.set("prompt", "consent");
-  return url.toString();
-}
-
-async function startAntigravityCallbackServer(params: { timeoutMs: number }) {
-  const port = 51121;
-  let settled = false;
-  let resolveCallback: (url: URL) => void;
-  let rejectCallback: (err: Error) => void;
-
-  const callbackPromise = new Promise<URL>((resolve, reject) => {
-    resolveCallback = (url) => {
-      if (settled) return;
-      settled = true;
-      resolve(url);
-    };
-    rejectCallback = (err) => {
-      if (settled) return;
-      settled = true;
-      reject(err);
-    };
-  });
-
-  const timeout = setTimeout(() => {
-    rejectCallback(new Error("Timed out waiting for Antigravity OAuth callback"));
-  }, params.timeoutMs);
-  timeout.unref?.();
-
-  const responsePage = `<!DOCTYPE html>
-<html lang="en"><head><meta charset="utf-8"><title>MacClaw Antigravity OAuth</title></head>
-<body><main><h1>Authentication complete</h1><p>You can return to MacClaw.</p></main></body></html>`;
-
-  const server = createHttpServer((request, response) => {
-    if (!request.url) {
-      response.writeHead(400, { "Content-Type": "text/plain" });
-      response.end("Missing URL");
-      return;
-    }
-    const url = new URL(request.url, `http://127.0.0.1:${port}`);
-    if (url.pathname !== "/oauth-callback") {
-      response.writeHead(404, { "Content-Type": "text/plain" });
-      response.end("Not found");
-      return;
-    }
-    response.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
-    response.end(responsePage);
-    resolveCallback(url);
-    setImmediate(() => server.close());
-  });
-
-  await new Promise<void>((resolve, reject) => {
-    const onError = (err: Error) => {
-      server.off("error", onError);
-      reject(err);
-    };
-    server.once("error", onError);
-    server.listen(port, "127.0.0.1", () => {
-      server.off("error", onError);
-      resolve();
-    });
-  });
-
-  return {
-    waitForCallback: () => callbackPromise,
-    close: () => new Promise<void>((resolve) => server.close(() => resolve())),
-  };
-}
-
-async function exchangeAntigravityCode(params: {
-  code: string;
-  verifier: string;
-  clientId: string;
-  clientSecret: string;
-}): Promise<{ access: string; refresh: string; expires: number }> {
-  const response = await fetch(ANTIGRAVITY_TOKEN_URL, {
-    method: "POST",
-    headers: { "Content-Type": "application/x-www-form-urlencoded" },
-    body: new URLSearchParams({
-      client_id: params.clientId,
-      client_secret: params.clientSecret,
-      code: params.code,
-      grant_type: "authorization_code",
-      redirect_uri: ANTIGRAVITY_REDIRECT_URI,
-      code_verifier: params.verifier,
-    }),
-  });
-
-  if (!response.ok) {
-    const text = await response.text();
-    throw new Error(`Token exchange failed: ${text}`);
-  }
-
-  const data = (await response.json()) as {
-    access_token?: string;
-    refresh_token?: string;
-    expires_in?: number;
-  };
-
-  const access = data.access_token?.trim();
-  const refresh = data.refresh_token?.trim();
-  const expiresIn = data.expires_in ?? 0;
-
-  if (!access) throw new Error("Token exchange returned no access_token");
-  if (!refresh) throw new Error("Token exchange returned no refresh_token");
-
-  // Subtract 5 minutes buffer before expiry
-  const expires = Date.now() + expiresIn * 1000 - 5 * 60 * 1000;
-  return { access, refresh, expires };
-}
-
-async function fetchAntigravityUserEmail(accessToken: string): Promise<string | undefined> {
-  try {
-    const response = await fetch("https://www.googleapis.com/oauth2/v1/userinfo?alt=json", {
-      headers: { Authorization: `Bearer ${accessToken}` },
-    });
-    if (!response.ok) return undefined;
-    const data = (await response.json()) as { email?: string };
-    return data.email;
-  } catch {
-    return undefined;
-  }
-}
-
-async function fetchAntigravityProjectId(accessToken: string): Promise<string> {
-  const headers = {
-    Authorization: `Bearer ${accessToken}`,
-    "Content-Type": "application/json",
-    "User-Agent": "google-api-nodejs-client/9.15.1",
-    "X-Goog-Api-Client": "google-cloud-sdk vscode_cloudshelleditor/0.1",
-    "Client-Metadata": JSON.stringify({
-      ideType: "IDE_UNSPECIFIED",
-      platform: "PLATFORM_UNSPECIFIED",
-      pluginType: "GEMINI",
-    }),
-  };
-
-  for (const endpoint of ANTIGRAVITY_CODE_ASSIST_ENDPOINTS) {
-    try {
-      const response = await fetch(`${endpoint}/v1internal:loadCodeAssist`, {
-        method: "POST",
-        headers,
-        body: JSON.stringify({
-          metadata: {
-            ideType: "IDE_UNSPECIFIED",
-            platform: "PLATFORM_UNSPECIFIED",
-            pluginType: "GEMINI",
-          },
-        }),
-      });
-      if (!response.ok) continue;
-      const data = (await response.json()) as {
-        cloudaicompanionProject?: string | { id?: string };
-      };
-      if (typeof data.cloudaicompanionProject === "string") {
-        return data.cloudaicompanionProject;
-      }
-      if (
-        data.cloudaicompanionProject &&
-        typeof data.cloudaicompanionProject === "object" &&
-        data.cloudaicompanionProject.id
-      ) {
-        return data.cloudaicompanionProject.id;
-      }
-    } catch {
-      // try next endpoint
-    }
-  }
-
-  return ANTIGRAVITY_DEFAULT_PROJECT_ID;
-}
-
-async function startAntigravityOAuth(): Promise<AntigravityOAuthResult> {
-  try {
-    const clientId = resolveAntigravityClientId();
-    const clientSecret = resolveAntigravityClientSecret();
-    const { verifier, challenge } = generateAntigravityPkce();
-    const state = cryptoRandomBytes(16).toString("hex");
-    const authUrl = buildAntigravityAuthUrl({ challenge, state, clientId });
-
-    // Start local callback server
-    let callbackServer: Awaited<ReturnType<typeof startAntigravityCallbackServer>> | null = null;
-    try {
-      callbackServer = await startAntigravityCallbackServer({ timeoutMs: 5 * 60 * 1000 });
-    } catch (err) {
-      pushLog(`[antigravity] callback server failed: ${String(err)}`);
-      return { ok: false, error: `Failed to start OAuth callback server: ${String(err)}` };
-    }
-
-    // Open browser for Google sign-in
-    try {
-      await shell.openExternal(authUrl);
-    } catch {
-      // ignore browser open failures
-    }
-
-    // Wait for the callback
-    pushLog("[antigravity] waiting for OAuth callback...");
-    const callback = await callbackServer.waitForCallback();
-    await callbackServer.close();
-
-    const code = callback.searchParams.get("code") ?? "";
-    const returnedState = callback.searchParams.get("state") ?? "";
-
-    if (!code) {
-      return { ok: false, error: "Missing OAuth code from callback" };
-    }
-    if (returnedState !== state) {
-      return { ok: false, error: "OAuth state mismatch. Please try again." };
-    }
-
-    // Exchange code for tokens
-    pushLog("[antigravity] exchanging code for tokens...");
-    const tokens = await exchangeAntigravityCode({ code, verifier, clientId, clientSecret });
-    const email = await fetchAntigravityUserEmail(tokens.access);
-    const projectId = await fetchAntigravityProjectId(tokens.access);
-
-    // Store credentials
-    const profileEmail = typeof email === "string" ? email.trim() : "";
-    const profileId = `google-antigravity:${profileEmail || "default"}`;
-    await upsertAuthProfile(profileId, {
-      type: "oauth",
-      provider: "google-antigravity",
-      access: tokens.access,
-      refresh: tokens.refresh,
-      expires: tokens.expires,
-      email: email ?? undefined,
-      projectId,
-    });
-    await updateAuthConfig(profileId, "google-antigravity", "oauth");
-
-    pushLog(`[antigravity] OAuth complete (profile=${profileId})`);
-    return { ok: true };
-  } catch (err) {
-    pushLog(`[antigravity] OAuth failed: ${String(err)}`);
     return { ok: false, error: String(err) };
   }
 }
@@ -5355,7 +5110,6 @@ function setupIpc() {
   ipcMain.handle("auth:claude:submit", (_event, token: string) => submitClaudeToken(token));
   ipcMain.handle("auth:codex:start", startCodexOAuth);
   ipcMain.handle("auth:gemini:start", startGeminiOAuth);
-  ipcMain.handle("auth:antigravity:start", startAntigravityOAuth);
   ipcMain.handle("auth:codex:submit", (_event, input: string) => submitCodexInput(input));
   ipcMain.handle("auth:modelApiKey:providers", () => listModelApiKeyProviders());
   ipcMain.handle("auth:modelApiKey:set", (_event: unknown, request: SetModelApiKeyRequest) =>

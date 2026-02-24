@@ -29,31 +29,28 @@ import clawLogo from "./assets/claw.png";
 
 const MACCLAW_PRO_BASE = import.meta.env.VITE_MACCLAW_PRO_URL ?? "https://macclaw.app";
 
-type AIProvider = "claude" | "chatgpt" | "gemini" | "antigravity" | null;
+type AIProvider = "claude" | "chatgpt" | "gemini" | null;
 type Channel = "whatsapp" | "telegram" | null;
 type WizardStep = "welcome" | "ai" | "ai-login" | "channel" | "channel-login" | "complete";
 
 const TABS = ["Dashboard", "Models", "Channels", "Chat", "Browser", "Pro Features", "Skills", "Log"] as const;
 type Tab = (typeof TABS)[number];
 const QR_REFRESH_SECONDS = 120;
-const AI_OPTIONS: Exclude<AIProvider, null>[] = ["claude", "chatgpt", "gemini", "antigravity"];
+const AI_OPTIONS: Exclude<AIProvider, null>[] = ["claude", "chatgpt", "gemini"];
 const AI_DISPLAY_NAME: Record<Exclude<AIProvider, null>, string> = {
   claude: "Claude",
   chatgpt: "ChatGPT",
-  gemini: "Gemini",
-  antigravity: "Antigravity"
+  gemini: "Gemini"
 };
 const AI_PROVIDER_NAME: Record<Exclude<AIProvider, null>, string> = {
   claude: "Anthropic",
   chatgpt: "OpenAI",
-  gemini: "Google",
-  antigravity: "Google Cloud"
+  gemini: "Google"
 };
 const AI_PROVIDER_IDS: Record<Exclude<AIProvider, null>, string[]> = {
   claude: ["anthropic"],
   chatgpt: ["openai-codex", "openai"],
-  gemini: ["google-gemini-cli", "google", "google-aistudio"],
-  antigravity: ["google-antigravity"]
+  gemini: ["google-gemini-cli", "google", "google-aistudio"]
 };
 const MODEL_KEY_PROVIDER_TO_AI: Partial<Record<ModelApiKeyProviderId, Exclude<AIProvider, null>>> = {
   anthropic: "claude",
@@ -339,7 +336,6 @@ export default function App() {
 
   const [codexStatus, setCodexStatus] = useState<string | null>(null);
   const [geminiStatus, setGeminiStatus] = useState<string | null>(null);
-  const [antigravityStatus, setAntigravityStatus] = useState<string | null>(null);
   const [modelApiKeyProviders, setModelApiKeyProviders] = useState<ModelApiKeyProviderOption[]>(
     DEFAULT_MODEL_API_KEY_PROVIDERS,
   );
@@ -1285,24 +1281,6 @@ export default function App() {
     }
   };
 
-  const handleAntigravityStart = async (onSuccess?: () => void) => {
-    setAntigravityStatus(null);
-    const result = await window.simpleclaw.auth.antigravityStart();
-    if (!result.ok) {
-      setAntigravityStatus(result.error ?? "Login failed");
-      return;
-    }
-    setAntigravityStatus("Login successful!");
-    await refreshConfig();
-    setSelectedAI("antigravity");
-    setModelsView("manage");
-    if (onSuccess) {
-      setTimeout(() => {
-        onSuccess();
-      }, 1000);
-    }
-  };
-
   const handleModelApiKeySave = async () => {
     const apiKey = modelApiKeyInput.trim();
     if (!apiKey || modelApiKeySaving) {
@@ -1639,7 +1617,6 @@ export default function App() {
               { id: "claude" as const, icon: "🟣" },
               { id: "chatgpt" as const, icon: "🟢" },
               { id: "gemini" as const, icon: "🔵" },
-              { id: "antigravity" as const, icon: "🟡" },
             ].map((item) => {
               const profiles = getAIAuthProfiles(item.id);
               const connected = profiles.length > 0;
@@ -1957,37 +1934,7 @@ export default function App() {
                 </button>
               )}
             </>
-          ) : (
-            <>
-              <h2 className="wizard-title">Log in to Antigravity</h2>
-              <p className="wizard-subtitle">Sign in with your Google Cloud account</p>
-
-              <button className="wizard-button primary large" onClick={() => handleAntigravityStart(params.onSuccess)}>
-                Sign in with Google Cloud
-              </button>
-              <p className="button-hint">Opens in your browser (OAuth + PKCE)</p>
-
-              {antigravityStatus && (
-                <p
-                  className={
-                    antigravityStatus.includes("successful")
-                      ? "success-text"
-                      : antigravityStatus.includes("failed")
-                        ? "error-text"
-                        : ""
-                  }
-                >
-                  {antigravityStatus}
-                </p>
-              )}
-
-              {antigravityStatus?.includes("failed") && (
-                <button className="wizard-button secondary" onClick={() => handleAntigravityStart(params.onSuccess)} style={{ marginTop: 16 }}>
-                  Try Again
-                </button>
-              )}
-            </>
-          )}
+          ) : null}
         </>
       )}
       {params.footer}
